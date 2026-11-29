@@ -17,8 +17,8 @@ use crate::app::Shared;
 use crate::job::Job;
 
 pub(crate) const LV_LIST: [u32; 5] = [30, 50, 60, 70, 80];
-const COL_W: [f32; 6] = [120.0, 56.0, 56.0, 56.0, 56.0, 56.0];
-const TABLE_W: f32 = 400.0;
+const COL_W: [f32; 6] = [148.0, 80.0, 80.0, 80.0, 80.0, 80.0];
+pub(crate) const TABLE_W: f32 = 548.0;
 
 /// グラフの系列(キー, 表示名, 色, とくい)
 pub(crate) const SERIES: [(&str, &str, u32, Option<&str>); 4] = [
@@ -546,6 +546,9 @@ fn table_row(ui: &mut egui::Ui, bg: RowBg, cells: Vec<Box<dyn FnOnce(&mut egui::
         );
         child.set_width(w - pad * 2.0);
         child.spacing_mut().item_spacing.y = 1.0;
+        if col > 0 {
+            child.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        }
         add(&mut child);
         bottom = bottom.max(child.min_rect().bottom() + pad);
         x += w;

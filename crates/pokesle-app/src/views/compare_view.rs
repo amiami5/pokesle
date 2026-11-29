@@ -9,14 +9,14 @@ use pokesle_core::team_sim::{simulate_tmp_compare, simulate_tmp_evaluate};
 use super::box_view::{keyword_match, sub_skill_chip};
 use super::pokemon_edit::{EditResult, PokemonEdit};
 use super::tmp_evaluate_view::{
-    Evaluated, Evolution, LV_LIST, MintChartDisplay, SERIES, box_result_to_evaluated, chart, diagnostic_table, diff_info, food_options, food_requirement_rate, rate_table, reset_foods, tmp_setting_tab,
+    Evaluated, Evolution, LV_LIST, MintChartDisplay, SERIES, TABLE_W, box_result_to_evaluated, chart, diagnostic_table, diff_info, food_options, food_requirement_rate, rate_table, reset_foods, tmp_setting_tab,
 };
 use super::{combo, fmt_fixed, food_icon, nature_label, style};
 use crate::app::Shared;
 use crate::job::Job;
 
-const COMPARE_COL_W: [f32; 7] = [150.0, 56.0, 68.0, 68.0, 68.0, 68.0, 68.0];
-const COMPARE_TABLE_W: f32 = 546.0;
+const COMPARE_COL_W: [f32; 7] = [150.0, 60.0, 80.0, 80.0, 80.0, 80.0, 80.0];
+const COMPARE_TABLE_W: f32 = 610.0;
 const BOX_PICKER_POPUP_ID: &str = "compare_box_picker";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -579,7 +579,7 @@ impl CompareView {
                     ui.spacing_mut().item_spacing.x = 20.0;
                     for evo in &eval.evolutions {
                         ui.vertical(|ui| {
-                            ui.set_width(400.0);
+                            ui.set_width(TABLE_W);
                             ui.label(egui::RichText::new(&evo.name).size(16.0).strong());
                             ui.add_space(2.0);
                             ui.label(egui::RichText::new("厳選度").size(13.0).strong().color(style::muted()));
@@ -942,6 +942,9 @@ fn cmp_table_row(ui: &mut egui::Ui, bg: RowBg, cells: Vec<Box<dyn FnOnce(&mut eg
         );
         child.set_width(w - pad * 2.0);
         child.spacing_mut().item_spacing.y = 1.0;
+        if col >= 2 {
+            child.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        }
         add(&mut child);
         bottom = bottom.max(child.min_rect().bottom() + pad);
         x += w;
