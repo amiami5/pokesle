@@ -1445,8 +1445,7 @@ impl BoxView {
                 Col::Lv => {
                     let pending = lv_pending.get(&i).copied();
                     let shown = pending.unwrap_or(p.lv);
-                    let event = ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
+                    let event = style::lv_stepper(ui, shown, |ui| {
                         match result {
                             // 本家 LvLabel: 仮定計算で上がったときは「元のLv→Lv」
                             Some(r) if pending.is_none() && r.pokemon.lv != p.lv => {
@@ -1460,10 +1459,8 @@ impl BoxView {
                                 };
                             }
                         }
-                        // 直接Lvを上げ下げする三角。保存は「Lvを更新」で行う
-                        style::lv_arrows(ui, shown).map(|next| TableEvent::Lv(i, next))
                     })
-                    .inner;
+                    .map(|next| TableEvent::Lv(i, next));
                     if let Some(e) = event {
                         return Some(e);
                     }
