@@ -2690,14 +2690,18 @@ impl BoxView {
 fn filter_icon_button(ui: &mut egui::Ui, active: bool, title: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
-        if response.hovered() {
-            ui.painter().rect_filled(rect, 2.0, ui.visuals().widgets.hovered.bg_fill);
-        }
         let color = if active {
-            style::mint()
+            // 視認性の高いビビッドオレンジ
+            style::pick(0xe85d04, 0xff8533)
         } else {
             ui.visuals().text_color().gamma_multiply(if response.hovered() { 0.85 } else { 0.45 })
         };
+        if active {
+            let bg_alpha = if response.hovered() { 0.28 } else { 0.18 };
+            ui.painter().rect_filled(rect, 3.0, color.gamma_multiply(bg_alpha));
+        } else if response.hovered() {
+            ui.painter().rect_filled(rect, 2.0, ui.visuals().widgets.hovered.bg_fill);
+        }
         let at = |x: f32, y: f32| rect.min + egui::vec2(x, y) * (rect.width() / 100.0);
         let poly = |pts: &[(f32, f32)]| egui::Shape::convex_polygon(pts.iter().map(|&(x, y)| at(x, y)).collect(), color, egui::Stroke::NONE);
         // 漏斗の形: 上の台形＋下の脚
