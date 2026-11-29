@@ -450,26 +450,132 @@ pub fn lv_pending_text(ui: &egui::Ui, pending: f64, original: f64) -> egui::Rich
     egui::RichText::new(js_num(pending)).strong().color(color)
 }
 
-/// Lvを1ずつ上げ下げする◀▶。押されたら新しいLv(1〜100)を返す。保存は呼び出し側の「Lvを更新」で行う
-pub fn lv_arrows(ui: &mut egui::Ui, shown: f64) -> Option<f64> {
-    let mut next = None;
-    let old_spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 0.0);
-    for up in [false, true] {
-        let (rect, r) = ui.allocate_exact_size(egui::vec2(14.0, 22.0), egui::Sense::click());
-        let color = if r.hovered() { Color32::from_gray(0x55) } else { Color32::from_gray(0x88) };
-        let c = rect.center();
-        let pts = if up {
-            vec![c + egui::vec2(-3.5, -6.0), c + egui::vec2(4.5, 0.0), c + egui::vec2(-3.5, 6.0)]
-        } else {
-            vec![c + egui::vec2(3.5, -6.0), c + egui::vec2(-4.5, 0.0), c + egui::vec2(3.5, 6.0)]
-        };
-        ui.painter().add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
-        if r.on_hover_text(if up { "Lvを上げる" } else { "Lvを下げる" }).clicked() {
-            next = Some((shown + if up { 1.0 } else { -1.0 }).clamp(1.0, 100.0));
-        }
+const LV_MILESTONES: [f64; 6] = [1.0, 25.0, 50.0, 60.0, 70.0, 80.0];
+
+/// Lvを1段階、または節目(1/25/50/60/70/80)へ進める
+fn step_lv(shown: f64, up: bool, jump: bool) -> f64 {
+    if !jump {
+        return (shown + if up { 1.0 } else { -1.0 }).clamp(1.0, 100.0);
     }
-    ui.spacing_mut().item_spacing.x = old_spacing;
+    if up {
+        LV_MILESTONES.iter().copied().find(|&m| m > shown).unwrap_or(100.0)
+    } else {
+        LV_MILESTONES.iter().copied().rev().find(|&m| m < shown).unwrap_or(1.0)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LvRepeatState {
+    start_time: f64,
+    last_fire: f64,
+}
+
+/// 数字を左右の ‹ › で挟んでLvを上げ下げする一体型ステッパー。
+/// 普段は枠線なしでスッキリ見せ、ホバー時に全体が淡く浮かび上がる。
+pub fn lv_stepper(ui: &mut egui::Ui, shown: f64, add_label: impl FnOnce(&mut egui::Ui)) -> Option<f64> {
+    let mut next = None;
+    let base_id = ui.next_auto_id();
+    let can_down = shown > 1.0;
+    let can_up = shown < 100.0;
+
+    let (shift, now) = ui.ctx().input(|i| (i.modifiers.shift, i.time));
+
+    // 前フレームのホバー状態を元に外枠ピルを背景レイヤーへ描くため、まず枠領域を予約して中身を配置する
+    let bg_idx = ui.painter().add(egui::Shape::Noop);
+    let inner_res = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+
+        let down = lv_chevron_btn(ui, base_id.with("down"), false, can_down, now);
+        // 中央の数字（セル内で少し余白を持たせて中央に収める）
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 1.0;
+            add_label(ui);
+        });
+        let up = lv_chevron_btn(ui, base_id.with("up"), true, can_up, now);
+
+        if let Some(dir) = down.or(up) {
+            next = Some(step_lv(shown, dir, shift));
+        }
+    });
+
+    let outer_rect = inner_res.response.rect.expand2(egui::vec2(2.0, 1.0));
+    if ui.rect_contains_pointer(outer_rect) {
+        ui.painter().set(
+            bg_idx,
+            egui::Shape::rect_filled(outer_rect, egui::CornerRadius::same(6), primary_soft().gamma_multiply(0.75)),
+        );
+    }
+
     next
+}
+
+fn lv_chevron_btn(ui: &mut egui::Ui, id: egui::Id, up: bool, can_step: bool, now: f64) -> Option<bool> {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 20.0), egui::Sense::hover());
+    let r = ui.interact(rect, id, egui::Sense::click());
+    let r = if can_step { r.on_hover_cursor(egui::CursorIcon::PointingHand) } else { r };
+
+    let hovered = r.hovered() && can_step;
+    let down = r.is_pointer_button_down_on() && can_step;
+    let painter = ui.painter();
+
+    if down || hovered {
+        let bg = if down { execute().gamma_multiply(0.24) } else { execute().gamma_multiply(0.14) };
+        painter.rect_filled(rect.shrink(1.0), egui::CornerRadius::same(4), bg);
+    }
+
+    let icon_color = if !can_step {
+        muted().gamma_multiply(disabled_alpha())
+    } else if down {
+        execute_strong()
+    } else if hovered {
+        execute()
+    } else {
+        muted()
+    };
+
+    let press_shift = if down { if up { 0.7 } else { -0.7 } } else { 0.0 };
+    let c = rect.center() + egui::vec2(press_shift, 0.0);
+    let tip = if up { c + egui::vec2(2.2, 0.0) } else { c + egui::vec2(-2.2, 0.0) };
+    let top = if up { c + egui::vec2(-1.8, -4.0) } else { c + egui::vec2(1.8, -4.0) };
+    let bot = if up { c + egui::vec2(-1.8, 4.0) } else { c + egui::vec2(1.8, 4.0) };
+    painter.add(egui::Shape::line(vec![top, tip, bot], egui::Stroke::new(1.7, icon_color)));
+
+    // 押した瞬間に即発火 + 長押しリピート加速
+    let mut fired = false;
+    let repeat_id = id.with("lv_repeat");
+    let prev_state = ui.ctx().data(|d| d.get_temp::<LvRepeatState>(repeat_id));
+    if down {
+        match prev_state {
+            None => {
+                fired = true;
+                ui.ctx().data_mut(|d| d.insert_temp(repeat_id, LvRepeatState { start_time: now, last_fire: now }));
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(0.05));
+            }
+            Some(mut st) => {
+                let elapsed = now - st.start_time;
+                let interval = if elapsed >= 1.0 { 0.045 } else { 0.085 };
+                if elapsed >= 0.30 && now - st.last_fire >= interval {
+                    fired = true;
+                    st.last_fire = now;
+                    ui.ctx().data_mut(|d| d.insert_temp(repeat_id, st));
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(0.03));
+            }
+        }
+    } else if prev_state.is_some() {
+        ui.ctx().data_mut(|d| d.remove::<LvRepeatState>(repeat_id));
+    } else if r.clicked() && can_step {
+        fired = true;
+    }
+
+    let hint = if up {
+        "Lvを上げる\nShift+クリック: 節目へ (25/50/60/70/80)\n長押し対応"
+    } else {
+        "Lvを下げる\nShift+クリック: 節目へ (1/25/50/60/70/80)\n長押し対応"
+    };
+    r.on_hover_text(hint);
+
+    fired.then_some(up)
 }
 
 #[cfg(test)]
@@ -494,5 +600,29 @@ mod tests {
         close_popup(&ctx, id);
         assert!(!is_popup_open(&ctx, id));
         assert!(!ctx.data(|d| d.get_temp::<bool>(popup_focus_id(id))).unwrap_or(false));
+    }
+
+    #[test]
+    fn step_lv_normal_and_milestones() {
+        assert_eq!(step_lv(32.0, true, false), 33.0);
+        assert_eq!(step_lv(32.0, false, false), 31.0);
+        assert_eq!(step_lv(1.0, false, false), 1.0);
+        assert_eq!(step_lv(100.0, true, false), 100.0);
+
+        // Shift+クリックの節目ジャンプ
+        assert_eq!(step_lv(1.0, true, true), 25.0);
+        assert_eq!(step_lv(32.0, true, true), 50.0);
+        assert_eq!(step_lv(50.0, true, true), 60.0);
+        assert_eq!(step_lv(60.0, true, true), 70.0);
+        assert_eq!(step_lv(70.0, true, true), 80.0);
+        assert_eq!(step_lv(100.0, true, true), 100.0);
+
+        assert_eq!(step_lv(100.0, false, true), 80.0);
+        assert_eq!(step_lv(80.0, false, true), 70.0);
+        assert_eq!(step_lv(70.0, false, true), 60.0);
+        assert_eq!(step_lv(60.0, false, true), 50.0);
+        assert_eq!(step_lv(50.0, false, true), 25.0);
+        assert_eq!(step_lv(25.0, false, true), 1.0);
+        assert_eq!(step_lv(1.0, false, true), 1.0);
     }
 }

@@ -400,19 +400,20 @@ pub fn team_table(ui: &mut egui::Ui, team: &TeamResult, config: &Config, result_
                 };
                 let lv_event = &lv_event;
                 td(1, move |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
+                    let draw_label = |ui: &mut egui::Ui| {
                         match (pending, current) {
                             (Some(v), Some(cur)) => ui.label(style::lv_pending_text(ui, v, cur)),
                             (None, Some(cur)) if Some(cur) != simulated => ui.label(style::js_num(cur)),
-                            _ => ui.label(text),
+                            _ => ui.label(&text),
                         };
-                        if let (Some(i), Some(cur)) = (index, current)
-                            && let Some(next) = style::lv_arrows(ui, pending.unwrap_or(cur))
-                        {
+                    };
+                    if let (Some(i), Some(cur)) = (index, current) {
+                        if let Some(next) = style::lv_stepper(ui, pending.unwrap_or(cur), draw_label) {
                             lv_event.set(Some((i, next)));
                         }
-                    });
+                    } else {
+                        draw_label(ui);
+                    }
                 })
             }
             TeamMember::NightCapPikachu(p) => {
