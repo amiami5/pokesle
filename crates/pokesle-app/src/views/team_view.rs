@@ -373,7 +373,7 @@ impl TeamView {
                         lv_change = lv_change.or(r.lv);
                     });
                 });
-                r.header_response.on_hover_text("スコアは「エナジー✕(100% + 追加ゆめのかけら ÷ エナジーによるゆめのかけら ✕ ゆめのかけら評価倍率)」です。");
+                r.header_response.on_hover_text("スコアは「エナジー×(100% + 追加ゆめのかけら ÷ エナジーによるゆめのかけら × ゆめのかけら評価倍率)」です。");
                 ui.add_space(10.0);
             }
         });
