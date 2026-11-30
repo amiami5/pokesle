@@ -854,7 +854,12 @@ impl Config {
         let mut saved = saved.clone();
         crate::config_migrate::migrate_saved(&mut saved);
         let mut base = default_config_value();
+        let current_v = base.get("v").cloned();
         merge_object(&mut base, &saved);
+        // マイグレーション済みの設定が古い v のまま保存され、次回起動時に再マイグレーションされるのを防ぐ
+        if let Some(v) = current_v {
+            base["v"] = v;
+        }
         Self::from_value(&base)
     }
 
@@ -952,5 +957,21 @@ mod tests {
         assert_eq!(cfg.simulation.field_settings.get("ワカクサ本島").map(|s| s.shard_efficiency), Some(12000.0));
         assert_eq!(cfg.simulation.field_settings.get("ワカクサ本島EX").map(|s| s.shard_efficiency), Some(10000.0));
         assert_eq!(cfg.simulation.field_settings.get("シアンの砂浜").map(|s| s.bonus), Some(75.0));
+    }
+
+    #[test]
+    fn field_bonus_persists_across_save_and_reload_from_legacy_version() {
+        let saved = serde_json::json!({
+            "v": 20260928,
+            "simulation": {
+                "field": "ワカクサ本島",
+                "fieldBonus": 50
+            }
+        });
+        let mut cfg = Config::from_saved(&saved).unwrap();
+        cfg.simulation.field_setting_mut().bonus = 75.0;
+        let dumped = cfg.to_value();
+        let reloaded = Config::from_saved(&dumped).unwrap();
+        assert_eq!(reloaded.simulation.field_bonus(), 75.0);
     }
 }
