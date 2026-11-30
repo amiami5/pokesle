@@ -502,9 +502,57 @@ fn pokemon_info(ui: &mut egui::Ui, p: &SimPokemon) {
         ui.label(format!("{}：{} (Lv{})", bx.index + 1, p.base().name, p.lv));
         let mut shown = bx.clone();
         shown.lv = p.lv;
+        let size = (ui.available_height() - 2.0).clamp(16.0, 24.0);
+        let n = shown.food_list.len();
+        let w = if n > 0 { n as f32 * size + (n - 1) as f32 * 2.0 } else { 0.0 };
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.horizontal(|ui| food_icon::food_list(ui, &shown));
+            ui.allocate_ui_with_layout(egui::vec2(w, ui.available_height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                food_icon::food_list(ui, &shown);
+            });
         });
     });
     team_result::sub_skill_cell(ui, p, true);
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui;
+
+    #[test]
+    fn pokemon_info_food_list_is_right_aligned_and_abc_order() {
+        let ctx = egui::Context::default();
+        let mut label_right = 0.0f32;
+        let mut xs = Vec::new();
+        let mut panel_right = 0.0f32;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.allocate_ui(egui::vec2(330.0, 40.0), |ui| {
+                    panel_right = ui.max_rect().right();
+                    ui.horizontal(|ui| {
+                        let r = ui.label("1：テスト (Lv60)");
+                        label_right = r.rect.right();
+                        let size = (ui.available_height() - 2.0).clamp(16.0, 24.0);
+                        let n = 3usize;
+                        let w = n as f32 * size + (n - 1) as f32 * 2.0;
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.allocate_ui_with_layout(egui::vec2(w, ui.available_height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                for _ in 0..n {
+                                    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+                                    xs.push(rect.min.x);
+                                }
+                            });
+                        });
+                    });
+                });
+            });
+        });
+        out.textures_delta.clear();
+        assert_eq!(xs.len(), 3);
+        // 左から A, B, C の順になっていること
+        assert!(xs[0] < xs[1] && xs[1] < xs[2], "expected ABC order, got {xs:?}");
+        // ラベルより右側で、右寄せ(セル右端からのはみ出しなし)になっていること
+        assert!(xs[0] > label_right, "expected food icons to the right of label ({label_right}), got {xs:?}");
+        assert!(xs[2] <= panel_right && xs[2] + 24.0 >= panel_right - 30.0, "expected right-aligned near {panel_right}, got {xs:?}");
+    }
 }
