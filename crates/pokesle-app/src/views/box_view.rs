@@ -241,6 +241,186 @@ fn simulate_key(shared: &Shared, mode: Mode) -> u64 {
     h.finish()
 }
 
+/// 文字列の選択肢から見出しと同じ幅を計算し、列の表示に必要な幅を求める
+fn auto_fit_column_width(
+    ui: &egui::Ui,
+    col: Col,
+    setting: &ListSetting,
+    rows: &[usize],
+    shared: &Shared,
+    results: &[Option<BoxResult>],
+    lv_pending: &HashMap<usize, f64>,
+    sort_mark: &str,
+    shiny_lock: bool,
+) -> f32 {
+    let m = master();
+    let list = &shared.box_file.list;
+    let config = &shared.config;
+    let body_size = egui::TextStyle::Body.resolve(ui.style()).size;
+    let text_w = |s: &str, size: f32| -> f32 {
+        ui.painter().layout_no_wrap(s.to_string(), egui::FontId::proportional(size), egui::Color32::WHITE).size().x
+    };
+
+    let title = col.title(setting);
+    let header_w = if matches!(col, Col::FoodNum(_)) {
+        20.0_f32.max(text_w(sort_mark, body_size))
+    } else {
+        let has_filter = matches!(col, Col::Lv | Col::Base(2));
+        let full = format!("{title}{sort_mark}");
+        let mut w = full.lines().map(|line| text_w(line, body_size)).fold(0.0_f32, f32::max);
+        if has_filter {
+            w += 22.0;
+        }
+        w
+    };
+
+    let mut cell_w = 0.0_f32;
+    for &i in rows {
+        let p = &list[i];
+        let result = results.get(i).and_then(|r| r.as_ref());
+        let w = match col {
+            Col::Op => 86.0,
+            Col::SeedNo => base_of(p, result).and_then(seed_of).map_or(0.0, |b| text_w(&b.no.to_string(), body_size)),
+            Col::PokemonNo => base_of(p, result).map_or(0.0, |b| text_w(&b.no.to_string(), body_size)),
+            Col::HitCheck => {
+                let mut max_line = 0.0_f32;
+                if p.favorite {
+                    max_line = max_line.max(text_w("⭐お気に入り", body_size));
+                }
+                if p.shiny && shiny_lock {
+                    max_line = max_line.max(text_w("✨色違い", body_size));
+                }
+                for hit in result.map_or(&[][..], |r| &r.hit_check_list[..]) {
+                    let line_w = match hit {
+                        CheckHit::Food(_) => 44.0,
+                        _ => text_w("✅", body_size) + 2.0 + text_w(&hit.label(), body_size),
+                    };
+                    max_line = max_line.max(line_w);
+                }
+                max_line
+            }
+            Col::Index => text_w(&format!("{}", i + 1), body_size),
+            Col::Name => {
+                let name = result.map_or(p.name.as_str(), |r| m.pokemon[r.pokemon.base].name.as_str());
+                let pin = if p.fix == Some(1.0) { "📌" } else { "" };
+                let fav = if p.favorite { "⭐" } else { "" };
+                let before = result.map(|r| r.before_name.as_str()).filter(|b| !b.is_empty() && *b != name);
+                let line1 = before.map_or(0.0, |b| text_w(&format!("{b}→"), 10.0)) + text_w(&format!("{pin}{name}{fav}"), body_size);
+                let line2 = p.memo.as_deref().filter(|x| !x.is_empty() && !setting.memo).map_or(0.0, |memo| text_w(memo, 10.0));
+                line1.max(line2)
+            }
+            Col::Memo => text_w(p.memo.as_deref().unwrap_or(""), 11.0),
+            Col::Lv => {
+                let pending = lv_pending.get(&i).copied();
+                let label_w = match result {
+                    Some(r) if pending.is_none() && r.pokemon.lv != p.lv => {
+                        text_w(&format!("{}→", fmt_js_num(p.lv)), 10.0) + text_w(&fmt_js_num(r.pokemon.lv), body_size)
+                    }
+                    _ => text_w(&fmt_js_num(pending.unwrap_or(p.lv)), body_size),
+                };
+                28.0 + 6.0 + label_w
+            }
+            Col::SkillLv => {
+                if let Some(r) = result {
+                    let sim = &r.pokemon;
+                    let base = sim.base();
+                    let original = p.skill_lv.filter(|v| *v != 0.0).unwrap_or_else(|| {
+                        let names = sim.sub_skill_names();
+                        let has = |n: &str| names.contains(&Some(n));
+                        let mut lv = base.evolve_lv as f64;
+                        if has("スキルレベルアップM") {
+                            lv += 2.0;
+                        }
+                        if has("スキルレベルアップS") {
+                            lv += 1.0;
+                        }
+                        lv.min(master().pokemon_skill(base).max_lv() as f64)
+                    });
+                    let mut w = text_w(&fmt_js_num(original), body_size);
+                    if original < sim.fixed_skill_lv {
+                        w += 4.0 + text_w("→", 10.0) + text_w(&fmt_js_num(sim.fixed_skill_lv), body_size);
+                    }
+                    w
+                } else {
+                    0.0
+                }
+            }
+            Col::Food => (p.food_list.len() as f32) * 24.0 + (p.food_list.len().saturating_sub(1) as f32) * 2.0,
+            Col::Sub(slot) => {
+                if let Some(name) = p.sub_skill_list.get(slot) {
+                    let enabled = result.and_then(|r| r.pokemon.sub_skill_list.get(slot).copied().flatten()).map(|idx| &m.sub_skills[idx]);
+                    let sub = enabled.or_else(|| m.sub_skill(name));
+                    let text = match sub {
+                        Some(x) if setting.sub_skill_short => x.short.as_str(),
+                        Some(x) => x.name.as_str(),
+                        None => "-",
+                    };
+                    let size = body_size * 0.8;
+                    let min_chip = size * if setting.sub_skill_short { 5.0 } else { 11.5 };
+                    min_chip.max(text_w(text, size) + 4.0)
+                } else {
+                    0.0
+                }
+            }
+            Col::Nature => {
+                let has_effect = m.nature(&p.nature).is_some_and(|n| n.good_short.is_some() || n.weak_short.is_some());
+                text_w(&p.nature, body_size) + if has_effect { body_size * 0.65 * 2.0 + 6.0 } else { 0.0 }
+            }
+            Col::Score => result.map_or(0.0, |r| text_w(&fmt_fixed(r.pokemon.score, 1), body_size)),
+            Col::Eval(k, lv, value) => {
+                let key = EVAL_KINDS[k].0;
+                eval_rows(result, k, lv, value, setting.select_detail)
+                    .into_iter()
+                    .map(|(after, v, _, diff)| {
+                        let name_w = if after.is_empty() { 0.0 } else { text_w(&after, 11.0) + 4.0 };
+                        let val_w = text_w(&v.map_or_else(|| "-".to_string(), |x| eval_text(x, key, value)), body_size);
+                        let diff_w = diff.map_or(0.0, |d| {
+                            let sign = if d >= 0.0 { "+" } else { "" };
+                            text_w(&format!("({sign}{})", eval_text(d, key, value)), 10.0) + 3.0
+                        });
+                        name_w + val_w + diff_w
+                    })
+                    .fold(0.0_f32, f32::max)
+            }
+            Col::Candy(0..=2) => 56.0,
+            Col::Candy(n) => {
+                let require = calc_require_info(p, result.and_then(|r| r.pokemon.nature).map(|idx| &m.natures[idx]), &config.candy);
+                require_value(&require, n).map_or(0.0, |v| text_w(&fmt_fixed(v, 0), body_size))
+            }
+            Col::Base(n) => match m.pokemon(&p.name) {
+                Some(b) => match n {
+                    0 => text_w(&b.no.to_string(), body_size),
+                    1 => {
+                        let list_after = result.map_or(&b.after_list, |r| &r.pokemon.after_list);
+                        let text = match list_after.len() {
+                            0 => String::new(),
+                            1 => short_pokemon_name(&list_after[0]),
+                            _ => format!("{}等", short_pokemon_name(&list_after[0])),
+                        };
+                        text_w(&text, 11.0)
+                    }
+                    2 => text_w(&m.berries[b.berry].name, body_size),
+                    _ => text_w(&m.pokemon_skill(b).name, body_size),
+                },
+                None => 0.0,
+            },
+            Col::SleepTime => {
+                let pad = ui.spacing().button_padding.x * 2.0;
+                ["200", "500", "1000", "2000"].iter().map(|s| text_w(s, 11.0) + pad).sum::<f32>() + 3.0 * 3.0
+            }
+            Col::FoodNum(n) => result.map_or(0.0, |r| text_w(&fmt_fixed(r.pokemon.food_count.get(n).copied().unwrap_or(0.0), 1), body_size)),
+            Col::Detail(n) => {
+                let (_, _, fmt, get) = DETAIL_COLUMNS[n];
+                result.map_or(0.0, |r| text_w(&fmt_value(get(&r.pokemon), fmt), body_size))
+            }
+        };
+        cell_w = cell_w.max(w);
+    }
+
+    let (_, min_w) = col.width_bounds(setting);
+    (header_w.max(cell_w) + 10.0).max(min_w)
+}
+
 /// ボックス一覧の表示設定(本家 `config.pokemonList`)
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -601,6 +781,8 @@ enum TableEvent {
     Sort(String, bool),
     /// 測った列の幅
     Width(String, f32),
+    /// 区切り線ダブルクリックで列幅を自動調整する
+    AutoFit(Col),
     /// 列の入れ替え(動かす列, 入れる先の列, 先の列の後ろか)
     Move(Col, Col, bool),
     ResetOrder,
@@ -798,6 +980,8 @@ pub struct BoxView {
     detail_seed: Option<String>,
     /// サマリー情報の並べ替え(列のキー, 1=昇順 / -1=降順)
     summary_sort: Vec<(String, i8)>,
+    /// 列幅自動調整時にテーブルの状態を再初期化するための世代番号
+    width_epoch: u64,
     /// 厳選値のクリックで開いた厳選詳細
     detail: Option<EvaluateDetail>,
     /// ▲▼で変えたが、まだ更新していないLv(ボックス位置 → Lv)
@@ -1330,8 +1514,9 @@ impl BoxView {
             if let Some(help) = detail_help(&title) {
                 r = r.on_hover_text(help);
             }
-            r = r.on_hover_text("クリックで並べ替え(昇順→降順→解除)\nShift+クリックで条件を追加\nドラッグで列を入れ替え");
-            if r.clicked() {
+            r = r.on_hover_text("クリックで並べ替え(昇順→降順→解除)\nShift+クリックで条件を追加\nドラッグで列を入れ替え\n区切り線をダブルクリックで幅を自動調整");
+            let on_resize_border = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| (p.x - rect.right()).abs() <= 4.0);
+            if r.clicked() && !on_resize_border {
                 ev.push(TableEvent::Sort(key.clone(), ui.input(|i| i.modifiers.shift)));
             }
             r.context_menu(|ui| {
@@ -1631,10 +1816,12 @@ impl BoxView {
         let offset = self.scroll_offset;
         // 右の表は下に横スクロールバーの分だけ低くなる。左の表も同じ高さにしないと、一番下までスクロールしたとき左右で行がずれる
         let body_height = (ui.available_height() - ui.spacing().scroll.allocated_width()).max(0.0);
+        let width_epoch = self.width_epoch;
         // 1つの表を描き、縦のスクロール位置を返す。last は右側(残りの幅を埋め、縦のスクロールバーを出す)
         let mut draw = |ui: &mut egui::Ui, salt: &str, cols: &[Col], last: bool| -> f32 {
+            let border_spacing_x = ui.spacing().item_spacing.x;
             let mut table = TableBuilder::new(ui)
-                .id_salt((salt, &order_salt))
+                .id_salt((salt, &order_salt, width_epoch))
                 .striped(true)
                 .resizable(true)
                 .sense(egui::Sense::click())
@@ -1650,13 +1837,20 @@ impl BoxView {
             if last {
                 table = table.column(Column::remainder().clip(true));
             }
+            let mut col_boundaries: Vec<(Col, f32)> = Vec::new();
+            let mut header_top: Option<f32> = None;
             let out = table
                 .header(if tall_header { 40.0 } else { 22.0 }, |mut header| {
                     for &col in cols {
                         // header.col が返すのは中身の大きさなので、マスの幅はマスの中で測る
                         let mut cell_width = None;
                         header.col(|ui| {
-                            cell_width = Some(ui.max_rect().width());
+                            let r = ui.max_rect();
+                            header_top.get_or_insert(r.top());
+                            cell_width = Some(r.width());
+                            if col != Col::Op {
+                                col_boundaries.push((col, r.right()));
+                            }
                             events.extend(header_cell(ui, col));
                         });
                         if let Some(w) = cell_width
@@ -1719,6 +1913,17 @@ impl BoxView {
                         }
                     });
                 });
+            if ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary))
+                && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+                && let Some(top) = header_top
+                && pos.y >= top
+                && pos.y <= out.inner_rect.bottom()
+            {
+                let half_gap = border_spacing_x * 0.5;
+                if let Some(&(col, _)) = col_boundaries.iter().find(|&&(_, right)| (pos.x - (right + half_gap)).abs() <= 5.0) {
+                    events.push(TableEvent::AutoFit(col));
+                }
+            }
             out.state.offset.y
         };
 
@@ -1773,6 +1978,7 @@ impl BoxView {
         let mut edits: Vec<CellEdit> = Vec::new();
         let mut open_detail = None;
         let mut open_filter = None;
+        let mut auto_fit_cols: Vec<Col> = Vec::new();
         for e in events {
             match e {
                 TableEvent::Sort(key, shift) => {
@@ -1782,6 +1988,7 @@ impl BoxView {
                 TableEvent::Width(key, w) => {
                     widths.insert(key, w);
                 }
+                TableEvent::AutoFit(col) => auto_fit_cols.push(col),
                 TableEvent::Move(src, dst, after) => moved = Some((src, dst, after)),
                 TableEvent::ResetOrder => reset_order = true,
                 TableEvent::Hide(key) => {
@@ -1853,6 +2060,21 @@ impl BoxView {
         if hidden_changed {
             set_hidden_columns(ui.ctx(), hidden_now);
             widths.clear();
+        }
+        if !auto_fit_cols.is_empty() {
+            for col in auto_fit_cols {
+                let key = col.key();
+                let mark = match sort.iter().position(|(k, _)| k == &key) {
+                    Some(n) => {
+                        let arrow = if sort[n].1 > 0 { "▲" } else { "▼" };
+                        if sort.len() > 1 { format!("{arrow}{}", n + 1) } else { arrow.to_string() }
+                    }
+                    None => String::new(),
+                };
+                let w = auto_fit_column_width(ui, col, setting, &rows, shared, &self.results, &self.lv_pending, &mark, shiny_lock);
+                widths.insert(key, w);
+            }
+            self.width_epoch = self.width_epoch.wrapping_add(1);
         }
         set_column_widths(ui.ctx(), widths);
         if sort_changed {
