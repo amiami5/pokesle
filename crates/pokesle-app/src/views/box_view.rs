@@ -247,6 +247,7 @@ fn simulate_key(shared: &Shared, mode: Mode) -> u64 {
 pub(crate) struct ListSetting {
     sub_skill_short: bool,
     memo: bool,
+    pub(crate) sleep_time: bool,
     /// 0: 非表示、1: 総合スコアのみ、2: 総合スコア＆とくい、3: 総合スコア＆きのみ＆食材＆スキル
     evaluate_list: f64,
     select_energy: bool,
@@ -284,6 +285,7 @@ impl Default for ListSetting {
         ListSetting {
             sub_skill_short: true,
             memo: false,
+            sleep_time: false,
             evaluate_list: 2.0,
             select_energy: false,
             select_detail: false,
@@ -418,6 +420,7 @@ enum Col {
     Eval(usize, EvalLv, bool),
     Candy(usize),
     Base(usize),
+    SleepTime,
     /// 食材ごとの1日の個数(食材インデックス)
     FoodNum(usize),
     Detail(usize),
@@ -461,6 +464,9 @@ impl Col {
         if setting.base_info {
             list.extend((0..BASE_COLUMNS.len()).map(Col::Base));
         }
+        if setting.sleep_time {
+            list.push(Col::SleepTime);
+        }
         if setting.food_info {
             list.extend((0..master().foods.len()).map(Col::FoodNum));
         }
@@ -495,6 +501,7 @@ impl Col {
             }
             Col::Candy(n) => CANDY_COLUMNS[n].0.into(),
             Col::Base(n) => BASE_COLUMNS[n].0.into(),
+            Col::SleepTime => "sleepTime".into(),
             Col::FoodNum(n) => master().foods[n].name.clone(),
             Col::Detail(n) => DETAIL_COLUMNS[n].0.into(),
         }
@@ -529,14 +536,15 @@ impl Col {
             }
             Col::Candy(n) => CANDY_COLUMNS[n].1.into(),
             Col::Base(n) => BASE_COLUMNS[n].1.into(),
+            Col::SleepTime => "睡眠時間".into(),
             Col::FoodNum(n) => master().foods[n].name.clone(),
             Col::Detail(n) => DETAIL_COLUMNS[n].1.into(),
         }
     }
 
-    /// 列の幅(width は覚えている幅。無ければ最初の幅)
-    fn width(self, width: Option<f32>, setting: &ListSetting) -> Column {
-        let (initial, min) = match self {
+    /// 列の初期幅と最小幅
+    fn width_bounds(self, setting: &ListSetting) -> (f32, f32) {
+        match self {
             Col::Op => (86.0, 86.0),
             Col::SeedNo | Col::PokemonNo => (60.0, 32.0),
             Col::HitCheck => (150.0, 60.0),
@@ -553,9 +561,15 @@ impl Col {
             Col::Candy(_) => (64.0, 32.0),
             Col::Base(1) => (130.0, 40.0),
             Col::Base(_) => (90.0, 32.0),
+            Col::SleepTime => (176.0, 140.0),
             Col::FoodNum(_) => (60.0, 32.0),
             Col::Detail(_) => (84.0, 32.0),
-        };
+        }
+    }
+
+    /// 列の幅(width は覚えている幅。無ければ最初の幅)
+    fn width(self, width: Option<f32>, setting: &ListSetting) -> Column {
+        let (initial, min) = self.width_bounds(setting);
         Column::initial(width.unwrap_or(initial).max(min)).at_least(min)
     }
 
@@ -694,6 +708,7 @@ enum CellEdit {
     Candy(String, Option<f64>),
     Training(usize, Option<f64>),
     NextExp(usize, Option<f64>),
+    SleepTime(usize, Option<f64>),
 }
 
 /// 厳選の値の表示(本家 evaluate-result.vue)
@@ -1566,6 +1581,35 @@ impl BoxView {
                         }
                     }
                 }
+                Col::SleepTime => {
+                    let active = p.sleep_time.and_then(|v| [2000.0, 1000.0, 500.0, 200.0].into_iter().find(|&t| v >= t));
+                    return ui
+                        .horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            for (val, label) in [(200.0, "200"), (500.0, "500"), (1000.0, "1000"), (2000.0, "2000")] {
+                                let is_selected = active == Some(val);
+                                let text = if is_selected {
+                                    egui::RichText::new(label).size(11.0).strong().color(egui::Color32::WHITE)
+                                } else {
+                                    egui::RichText::new(label).size(11.0)
+                                };
+                                let btn = egui::Button::new(text)
+                                    .min_size(egui::vec2(0.0, 18.0))
+                                    .fill(if is_selected { style::primary() } else { ui.visuals().widgets.inactive.weak_bg_fill });
+                                let r = ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                let tip = match p.sleep_time {
+                                    Some(v) => format!("現在: {}時間\nクリックで {}時間 に設定（選択中を再クリックで解除）", fmt_js_num(v), label),
+                                    None => format!("クリックで {}時間 に設定", label),
+                                };
+                                if r.on_hover_text(tip).clicked() {
+                                    let next = if is_selected { None } else { Some(val) };
+                                    return Some(TableEvent::Cell(CellEdit::SleepTime(i, next)));
+                                }
+                            }
+                            None
+                        })
+                        .inner;
+                }
                 Col::FoodNum(n) => {
                     if let Some(r) = result {
                         right(ui, fmt_fixed(r.pokemon.food_count.get(n).copied().unwrap_or(0.0), 1));
@@ -1816,12 +1860,14 @@ impl BoxView {
         }
 
         if !edits.is_empty() {
+            let mut config_changed = false;
             let mut box_changed = false;
             for e in edits {
                 match e {
                     // 本家は空欄を null で保存するが、計算上は 0 と同じ
                     CellEdit::Candy(name, v) => {
                         shared.config.candy.bag.insert(name, v.unwrap_or(0.0));
+                        config_changed = true;
                     }
                     CellEdit::Training(i, v) => {
                         shared.box_file.list[i].training = v;
@@ -1831,9 +1877,15 @@ impl BoxView {
                         shared.box_file.list[i].next_exp = v;
                         box_changed = true;
                     }
+                    CellEdit::SleepTime(i, v) => {
+                        shared.box_file.list[i].sleep_time = v;
+                        box_changed = true;
+                    }
                 }
             }
-            shared.save_config();
+            if config_changed {
+                shared.save_config();
+            }
             if box_changed {
                 shared.save_box();
             }
@@ -2102,6 +2154,7 @@ impl BoxView {
             "afterList" => text(&result.map_or_else(|| base.map(|b| b.after_list.join(",")).unwrap_or_default(), |r| r.pokemon.after_list.join(","))),
             "berryName" => text(base.map(|b| m.berries[b.berry].name.as_str()).unwrap_or("")),
             "skillName" => text(base.map(|b| m.pokemon_skill(b).name.as_str()).unwrap_or("")),
+            "sleepTime" => num(p.sleep_time),
             _ => {
                 if let Some(slot) = SUB_SKILL_LV.iter().position(|lv| key == format!("subSkill{lv}")) {
                     let name = p.sub_skill_list.get(slot).map(|n| m.sub_skill(n).map(|x| x.short.as_str()).unwrap_or(n)).unwrap_or("");
@@ -2495,6 +2548,10 @@ fn display_setting(ui: &mut egui::Ui, shared: &mut Shared) {
 
             th(ui, "基礎情報");
             changed |= ui.checkbox(&mut s.base_info, "基礎情報").changed();
+            ui.end_row();
+
+            th(ui, "睡眠時間");
+            changed |= ui.checkbox(&mut s.sleep_time, "睡眠時間を列として表示").changed();
             ui.end_row();
 
             th(ui, "食材数");

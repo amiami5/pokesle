@@ -164,6 +164,7 @@ impl UiSettingView {
             egui::RichText::new("空欄または 0 以下にすると、ページ分けせずすべてのポケモンを一覧に表示します。ボックス画面の「表示設定」と連動しています。")
                 .color(crate::views::style::muted()),
         );
+        box_changed |= ui.checkbox(&mut list_setting.sleep_time, "ボックス一覧に「睡眠時間」列を表示する").changed();
         if box_changed {
             list_setting.save(shared);
         }

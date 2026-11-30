@@ -36,6 +36,7 @@
  "genkiSimulationDiffMax": null,
  "pokemonList": {
   "memo": false,
+  "sleepTime": false,
   "selectDetail": false,
   "selectEnergy": false,
   "evaluateList": 2,
