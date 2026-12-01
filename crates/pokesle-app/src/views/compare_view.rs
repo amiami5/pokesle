@@ -118,6 +118,24 @@ impl SideForm {
             self.use_mint = false;
         }
     }
+
+    fn apply_assist_text(&mut self) {
+        let prev_name = self.pokemon.name.clone();
+        assist::infer(&self.assist_text, &mut self.pokemon);
+        if !self.pokemon.name.is_empty() && self.pokemon.name != prev_name {
+            self.search = self.pokemon.name.clone();
+        }
+        if !master().nature(&self.pokemon.nature).is_some_and(|n| n.good.is_some()) {
+            self.use_mint = false;
+        }
+        self.selected_box_idx = None;
+    }
+
+    fn sync_assist_if_present(&mut self) {
+        if !self.assist_text.is_empty() {
+            self.assist_text = assist::to_text(&self.pokemon);
+        }
+    }
 }
 
 enum ViewResult {
@@ -744,6 +762,7 @@ fn side_form_ui(
                                     form.search = p.name.clone();
                                     form.selected_box_idx = None;
                                     reset_foods(&mut form.pokemon);
+                                    form.sync_assist_if_present();
                                 }
                             }
                         });
@@ -765,7 +784,9 @@ fn side_form_ui(
                         if !options.is_empty() && !options.contains(&form.pokemon.food_list[slot]) {
                             form.pokemon.food_list[slot] = options.first().cloned().unwrap_or_default();
                         }
-                        combo(ui, (id_prefix, "food", slot), &mut form.pokemon.food_list[slot], options, 108.0);
+                        if combo(ui, (id_prefix, "food", slot), &mut form.pokemon.food_list[slot], options, 108.0) {
+                            form.sync_assist_if_present();
+                        }
                     }
                 });
                 ui.end_row();
@@ -778,7 +799,9 @@ fn side_form_ui(
                             ui.label(format!("Lv{lv}"));
                             let mut options = vec![String::new()];
                             options.extend(m.sub_skills.iter().map(|s| s.name.clone()));
-                            combo(ui, (id_prefix, "sub", slot), &mut form.pokemon.sub_skill_list[slot], options, 195.0);
+                            if combo(ui, (id_prefix, "sub", slot), &mut form.pokemon.sub_skill_list[slot], options, 195.0) {
+                                form.sync_assist_if_present();
+                            }
                         });
                     }
                 });
@@ -786,10 +809,11 @@ fn side_form_ui(
 
                 style::th(ui, "せいかく");
                 ui.horizontal_wrapped(|ui| {
-                    if combo(ui, (id_prefix, "nature"), &mut form.pokemon.nature, m.natures.iter().map(|n| n.name.clone()), 150.0)
-                        && !m.nature(&form.pokemon.nature).is_some_and(|n| n.good.is_some())
-                    {
-                        form.use_mint = false;
+                    if combo(ui, (id_prefix, "nature"), &mut form.pokemon.nature, m.natures.iter().map(|n| n.name.clone()), 150.0) {
+                        if !m.nature(&form.pokemon.nature).is_some_and(|n| n.good.is_some()) {
+                            form.use_mint = false;
+                        }
+                        form.sync_assist_if_present();
                     }
                     let can_mint = m.nature(&form.pokemon.nature).is_some_and(|n| n.good.is_some());
                     ui.add_enabled_ui(can_mint, |ui| {
@@ -807,19 +831,7 @@ fn side_form_ui(
                             .desired_width(260.0),
                     );
                     if resp.changed() {
-                        let converted = assist::convert_romaji(&form.assist_text);
-                        if converted != form.assist_text {
-                            form.assist_text = converted;
-                        }
-                        let prev_name = form.pokemon.name.clone();
-                        assist::infer(&form.assist_text, &mut form.pokemon);
-                        if !form.pokemon.name.is_empty() && form.pokemon.name != prev_name {
-                            form.search = form.pokemon.name.clone();
-                        }
-                        if !m.nature(&form.pokemon.nature).is_some_and(|n| n.good.is_some()) {
-                            form.use_mint = false;
-                        }
-                        form.selected_box_idx = None;
+                        form.apply_assist_text();
                     }
                 });
                 ui.end_row();
@@ -1171,4 +1183,41 @@ fn emit_metric_rows<'a>(
         }));
     }
     cmp_table_row(ui, RowBg::Diff, cells_d);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assist_text_keeps_romaji_while_inferring_pokemon() {
+        let mut form = SideForm::empty();
+        let input = "fushigidane\n10\naab\notebo\nkinos\nsukim\nshokus\nshojil\nnonki";
+        form.assist_text = input.into();
+        form.apply_assist_text();
+
+        assert_eq!(form.assist_text, input);
+        assert_eq!(form.pokemon.name, "フシギダネ");
+        assert_eq!(form.pokemon.sub_skill_list[0], "おてつだいボーナス");
+        assert_eq!(form.pokemon.nature, "のんき");
+    }
+
+    #[test]
+    fn form_edit_syncs_assist_text_so_later_assist_edit_keeps_sub_skill() {
+        let mut form = SideForm::empty();
+        form.assist_text = "fushigidane\n10\naab\notebo\nkinos\nsukim\nshokus\nshojil".into();
+        form.apply_assist_text();
+        assert_eq!(form.pokemon.sub_skill_list[0], "おてつだいボーナス");
+
+        // サブスキルをリストから変更して同期
+        form.pokemon.sub_skill_list[0] = "きのみの数S".into();
+        form.sync_assist_if_present();
+        assert!(form.assist_text.contains("きのみの数S"));
+
+        // その後アシスト欄にせいかくを追記しても、変更したサブスキルが上書きされない
+        form.assist_text.push_str("\nnonki");
+        form.apply_assist_text();
+        assert_eq!(form.pokemon.sub_skill_list[0], "きのみの数S");
+        assert_eq!(form.pokemon.nature, "のんき");
+    }
 }
