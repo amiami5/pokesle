@@ -794,7 +794,7 @@ fn side_form_ui(
                 style::th(ui, "サブスキル");
                 ui.vertical(|ui| {
                     form.pokemon.sub_skill_list.resize(5, String::new());
-                    for (slot, lv) in [10, 25, 50, 75, 100].iter().enumerate() {
+                    for (slot, lv) in [10, 25, 50, 70, 80].iter().enumerate() {
                         ui.horizontal(|ui| {
                             ui.label(format!("Lv{lv}"));
                             let mut options = vec![String::new()];
