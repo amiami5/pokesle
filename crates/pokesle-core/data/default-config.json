@@ -1423,12 +1423,12 @@
   "shardEnergy": 10,
   "shardBonus": 50,
   "silverSeed": {
-   "スキルレベルアップS": true,
-   "最大所持数アップM": true,
-   "スキル確率アップS": true,
-   "食材確率アップS": true,
-   "おてつだいスピードS": true,
-   "最大所持数アップS": true
+   "スキルレベルアップS": false,
+   "最大所持数アップM": false,
+   "スキル確率アップS": false,
+   "食材確率アップS": false,
+   "おてつだいスピードS": false,
+   "最大所持数アップS": false
   },
   "helpBonus": 20,
   "teamHelpBonus": 1,
