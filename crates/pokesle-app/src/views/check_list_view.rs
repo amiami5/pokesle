@@ -687,7 +687,7 @@ impl CheckListView {
                 let x = x0 + (x1 - x0) * k as f64 / 5.0;
                 let pos = to_px(x, y_min);
                 painter.vline(pos.x, plot.y_range(), egui::Stroke::new(1.0, grid));
-                painter.text(egui::pos2(pos.x, plot.bottom() + 4.0), egui::Align2::CENTER_TOP, format!("{x:.0}"), font.clone(), muted);
+                painter.text(egui::pos2(pos.x, plot.bottom() + 4.0), egui::Align2::CENTER_TOP, format!("{x:.0}%"), font.clone(), muted);
             }
             let clip = ui.painter_at(plot);
             let total = lines.len().max(1);
