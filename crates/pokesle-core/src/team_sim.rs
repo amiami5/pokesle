@@ -898,6 +898,42 @@ pub fn simulate_box(config: &Config, box_list: &[BoxPokemon], evaluate_table: Op
     Ok(out.into_iter().flatten().collect())
 }
 
+fn pick_candidates(
+    pokemon_list: &[BoxResult],
+    ts: &crate::config::TeamSimulationConfig,
+    mode: f64,
+) -> (Vec<SimPokemon>, Vec<SimPokemon>, Vec<SimPokemon>) {
+    let fixed: Vec<SimPokemon> =
+        pokemon_list.iter().filter(|x| x.pokemon.box_pokemon.as_ref().and_then(|b| b.fix) == Some(1.0)).map(|x| x.pokemon.clone()).collect();
+    let mut rest: Vec<SimPokemon> =
+        pokemon_list.iter().filter(|x| x.pokemon.box_pokemon.as_ref().and_then(|b| b.fix).is_none()).map(|x| x.pokemon.clone()).collect();
+    let mut targets: Vec<SimPokemon> = Vec::new();
+    let mut take = |rest: &mut Vec<SimPokemon>, key: fn(&SimPokemon) -> f64, n: f64| {
+        rest.sort_by(|a, b| js::cmp_num(key(b), key(a)));
+        let n = (n.max(0.0) as usize).min(rest.len());
+        targets.extend(rest.drain(..n));
+    };
+    if mode != 2.0 {
+        take(&mut rest, |p| p.b_ep_d, ts.max_rank_berry);
+        take(&mut rest, |p| p.f_ep_d, ts.max_rank_food);
+    } else {
+        take(&mut rest, |p| p.f_ep_d, ts.max_rank_food + ts.max_rank_berry);
+    }
+    take(&mut rest, |p| p.score, ts.max_rank_all);
+    take(&mut rest, |p| p.energy_per_day, ts.max_rank_not_support);
+    (fixed, targets, rest)
+}
+
+fn same_variant(a: &SimPokemon, b: &SimPokemon) -> bool {
+    a.box_index() == b.box_index()
+        && a.bag_over_operation == b.bag_over_operation
+        && a.base == b.base
+        && a.lv == b.lv
+        && a.fixed_skill_lv == b.fixed_skill_lv
+        && a.sub_skill_mask == b.sub_skill_mask
+        && a.sleep_time == b.sleep_time
+}
+
 /// 本家 simulation.vue の `simulation()`
 pub fn run_team_simulation(
     base_config: &Config,
@@ -942,27 +978,28 @@ pub fn run_team_simulation(
     }
     progress(1.0 / 9.0);
 
-    let fixed: Vec<SimPokemon> =
-        pokemon_list.iter().filter(|x| x.pokemon.box_pokemon.as_ref().and_then(|b| b.fix) == Some(1.0)).map(|x| x.pokemon.clone()).collect();
-    let mut rest: Vec<SimPokemon> =
-        pokemon_list.iter().filter(|x| x.pokemon.box_pokemon.as_ref().and_then(|b| b.fix).is_none()).map(|x| x.pokemon.clone()).collect();
-    let pickup = 5usize.saturating_sub(fixed.iter().map(|x| x.box_index()).collect::<HashSet<_>>().len());
-
     let ts = &config.team_simulation;
-    let mut targets: Vec<SimPokemon> = Vec::new();
-    let mut take = |rest: &mut Vec<SimPokemon>, key: fn(&SimPokemon) -> f64, n: f64| {
-        rest.sort_by(|a, b| js::cmp_num(key(b), key(a)));
-        let n = (n.max(0.0) as usize).min(rest.len());
-        targets.extend(rest.drain(..n));
-    };
-    if config.simulation.mode != 2.0 {
-        take(&mut rest, |p| p.b_ep_d, ts.max_rank_berry);
-        take(&mut rest, |p| p.f_ep_d, ts.max_rank_food);
-    } else {
-        take(&mut rest, |p| p.f_ep_d, ts.max_rank_food + ts.max_rank_berry);
+    let (mut fixed, mut targets, rest) = pick_candidates(&pokemon_list, ts, config.simulation.mode);
+    if config.simulation.fix && config.simulation.fix_include_current {
+        let mut no_fix_config = config.clone();
+        no_fix_config.simulation.fix = false;
+        let mut no_fix_list = simulate_box(&no_fix_config, &filtered, evaluate_table, true)?;
+        for r in &mut no_fix_list {
+            r.pokemon.sanitize_non_finite();
+        }
+        let (no_fix_fixed, no_fix_targets, _) = pick_candidates(&no_fix_list, ts, config.simulation.mode);
+        for p in no_fix_fixed {
+            if !fixed.iter().any(|x| same_variant(x, &p)) {
+                fixed.push(p);
+            }
+        }
+        for p in no_fix_targets {
+            if !targets.iter().any(|x| same_variant(x, &p)) {
+                targets.push(p);
+            }
+        }
     }
-    take(&mut rest, |p| p.score, ts.max_rank_all);
-    take(&mut rest, |p| p.energy_per_day, ts.max_rank_not_support);
+    let pickup = 5usize.saturating_sub(fixed.iter().map(|x| x.box_index()).collect::<HashSet<_>>().len());
     let target_num = targets.len();
 
     // げんき計算のキャッシュを効かせるため、ヒーラー、自身回復、その他の順に並べる
@@ -1175,5 +1212,92 @@ mod tests {
         assert_eq!(team_noon.cooking_list.len(), 8);
         assert!((team_noon.cooking_list[4].pot_size - 69.0).abs() < 1e-9);
         assert!((team_noon.cooking_list[5].pot_size - 138.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn fix_include_current_keeps_unassumed_top_candidates() {
+        let mut config = Config::default_config();
+        config.simulation.bag_over_operation = false;
+        config.simulation.fix = true;
+        config.simulation.fix_lv = Some(60.0);
+        config.simulation.fix_evolve = true;
+        config.simulation.fix_border = Some(0.0);
+        config.team_simulation.max_rank_berry = 5.0;
+        config.team_simulation.max_rank_food = 0.0;
+        config.team_simulation.max_rank_all = 0.0;
+        config.team_simulation.max_rank_not_support = 0.0;
+
+        // 既に育っているピカチュウ(index=0)と、Lv10で育成仮定後に強くなるピチュー5匹(index=1..6)
+        let mut box_list = vec![BoxPokemon {
+            index: 0,
+            name: "ピカチュウ".into(),
+            lv: 50.0,
+            skill_lv: Some(1.0),
+            food_list: vec!["とくせんリンゴ".into(), "とくせんリンゴ".into(), "とくせんリンゴ".into()],
+            sub_skill_list: vec![String::new(); 5],
+            nature: "まじめ".into(),
+            ..Default::default()
+        }];
+        for i in 1..=5 {
+            box_list.push(BoxPokemon {
+                index: i,
+                name: "ピチュー".into(),
+                lv: 10.0,
+                skill_lv: Some(1.0),
+                food_list: vec!["とくせんリンゴ".into(), "とくせんリンゴ".into(), "とくせんリンゴ".into()],
+                sub_skill_list: vec![
+                    "きのみの数S".into(),
+                    "おてつだいスピードM".into(),
+                    "おてつだいスピードS".into(),
+                    String::new(),
+                    String::new(),
+                ],
+                nature: "いじっぱり".into(),
+                ..Default::default()
+            });
+        }
+
+        let req = TeamSimulationRequest {
+            target_day: Some(0.0),
+            until_sunday: false,
+            target_hour: 24.0,
+            initial_cooking_change: 0.0,
+            initial_cooking_power_up: 0.0,
+            before_energy: 0.0,
+        };
+
+        use crate::evaluate_table::{EvaluateTable, PercentileSet};
+        let mut table = EvaluateTable::default();
+        let mut by_lv = BTreeMap::new();
+        for lv in config.select_evaluate.enabled_levels() {
+            let mut by_food = HashMap::new();
+            by_food.insert("000".to_string(), PercentileSet::default());
+            by_lv.insert(lv, by_food);
+        }
+        table.pokemon.insert("ライチュウ".to_string(), by_lv);
+
+        // 育成仮定なしではピカチュウ(index=0)が1位にいる
+        let mut no_fix_cfg = config.clone();
+        no_fix_cfg.simulation.fix = false;
+        let no_fix_res = run_team_simulation(&no_fix_cfg, &box_list, Some(&table), &req, &|_| {}).unwrap();
+        let has_pika = |res: &TeamSimulationResult| {
+            res.team_list.iter().any(|t| {
+                t.pokemon_list.iter().any(|m| match m {
+                    TeamMember::Pokemon { pokemon, .. } => pokemon.box_index() == Some(0) && pokemon.lv == 50.0,
+                    _ => false,
+                })
+            })
+        };
+        assert!(has_pika(&no_fix_res));
+
+        // 育成仮定ON + fix_include_current=false では上位5枠から押し出され、かつLv60ライチュウに上書きされる
+        config.simulation.fix_include_current = false;
+        let off_res = run_team_simulation(&config, &box_list, Some(&table), &req, &|_| {}).unwrap();
+        assert!(!has_pika(&off_res));
+
+        // fix_include_current=true なら育成前のピカチュウ(index=0, lv=50)も候補に残る
+        config.simulation.fix_include_current = true;
+        let on_res = run_team_simulation(&config, &box_list, Some(&table), &req, &|_| {}).unwrap();
+        assert!(has_pika(&on_res));
     }
 }
