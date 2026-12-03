@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use eframe::egui;
 use pokesle_core::data::master;
 use pokesle_core::js::cmp_num;
-use pokesle_core::team_sim::{run_team_simulation, TeamResult, TeamSimulationRequest, TeamSimulationResult};
+use pokesle_core::sim_cache::run_team_simulation_cached;
+use pokesle_core::team_sim::{TeamResult, TeamSimulationRequest, TeamSimulationResult};
 
 use pokesle_core::config::Config;
 
@@ -436,9 +437,18 @@ impl TeamView {
         self.job_config = Some(config.clone());
         let list = shared.box_file.list.clone();
         let table = shared.usable_evaluate_table().cloned();
+        let cache_arc = shared.team_sim_cache.clone();
         self.job = Some(Job::spawn(ctx, move |p| {
             p.set(0.0, "チームを探索しています…");
-            run_team_simulation(&config, &list, table.as_ref(), &request, &|v| p.set(v, ""))
+            let mut local_cache = cache_arc.lock().map(|g| g.clone()).unwrap_or_default();
+            let outcome = run_team_simulation_cached(&config, &list, table.as_ref(), &request, &mut local_cache, &|v| p.set(v, ""))?;
+            if outcome.cache_updated {
+                if let Ok(mut guard) = cache_arc.lock() {
+                    *guard = local_cache.clone();
+                }
+                let _ = crate::storage::save_team_sim_cache(&local_cache);
+            }
+            Ok(outcome.result)
         }));
     }
 

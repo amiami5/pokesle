@@ -333,6 +333,18 @@ pub fn save_ui_setting(setting: &UiSetting) -> Result<(), String> {
     write_json("ui-setting.json", setting)
 }
 
+/// チームシミュレーションの永続キャッシュ（既存DBとは独立した使い捨てキャッシュファイル）
+pub fn load_team_sim_cache() -> pokesle_core::sim_cache::TeamSimCache {
+    let mut cache: pokesle_core::sim_cache::TeamSimCache =
+        read_json("team-sim-cache.json").and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    cache.ensure_valid();
+    cache
+}
+
+pub fn save_team_sim_cache(cache: &pokesle_core::sim_cache::TeamSimCache) -> Result<(), String> {
+    write_json("team-sim-cache.json", cache)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

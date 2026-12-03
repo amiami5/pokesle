@@ -16,19 +16,73 @@ pub struct HelpRateResult {
     pub night: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+struct HealerBasePart {
+    base: u16,
+    ngm: i64,
+    self_heal: i64,
+    other_heal: i64,
+    ceil_skill_rate: i64,
+    bag_full_help_num: i64,
+    morning_limit: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+struct HealerFullPart {
+    base: HealerBasePart,
+    morning_heal_genki: i64,
+    speed_bits: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+struct HealerBaseKey {
+    len: u8,
+    parts: [HealerBasePart; 5],
+}
+
+impl HealerBaseKey {
+    fn push(&mut self, part: HealerBasePart) {
+        if (self.len as usize) < 5 {
+            self.parts[self.len as usize] = part;
+            self.len += 1;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+struct HealerFullKey {
+    len: u8,
+    parts: [HealerFullPart; 5],
+}
+
+impl HealerFullKey {
+    fn push(&mut self, part: HealerFullPart) {
+        if (self.len as usize) < 5 {
+            self.parts[self.len as usize] = part;
+            self.len += 1;
+        }
+    }
+}
+
+#[inline]
+fn quantize(x: f64, scale: f64) -> i64 {
+    if !x.is_finite() {
+        i64::MIN
+    } else {
+        js::round(x * scale) as i64
+    }
+}
+
 #[derive(Default)]
 struct HealCacheNode {
     self_list: Vec<Vec<HealEvent>>,
     other_list: Vec<Vec<HealEvent>>,
-    sub: HashMap<String, HealCacheNode>,
+    sub: HashMap<HealerFullKey, HealCacheNode>,
 }
 
-#[derive(Default)]
-struct TeamHealCache {
-    key: String,
-    cache: HashMap<String, HealCacheNode>,
-}
+const TEAM_HEAL_CACHE_LIMIT: usize = 2048;
 
+#[derive(Clone, Copy, Default)]
 struct Info {
     stock_limit: u8,
     has_heal: bool,
@@ -44,8 +98,11 @@ pub struct HelpRate {
     check_freq: f64,
     genki_full: bool,
     genki_full_if_self_heal: bool,
-    team_heal_cache: TeamHealCache,
-    help_rate_cache: HashMap<Vec<u64>, HelpRateResult>,
+    last_select_base_key: HealerBaseKey,
+    team_heal_cache: HashMap<HealerFullKey, HealCacheNode>,
+    help_rate_cache: HashMap<Box<[u64]>, HelpRateResult>,
+    key_buf: Vec<u64>,
+    event_buf: Vec<HealEvent>,
 }
 
 const HELP_RATE_CACHE_LIMIT: usize = 4096;
@@ -61,14 +118,16 @@ impl HelpRate {
             check_freq: config.check_freq,
             genki_full: config.simulation.genki_full,
             genki_full_if_self_heal: config.select_evaluate.genki_full_if_self_heal,
-            team_heal_cache: TeamHealCache::default(),
+            last_select_base_key: HealerBaseKey::default(),
+            team_heal_cache: HashMap::new(),
             help_rate_cache: HashMap::new(),
+            key_buf: Vec::with_capacity(64),
+            event_buf: Vec::with_capacity(64),
         }
     }
 
     pub fn clear_team_heal_cache(&mut self) {
-        self.team_heal_cache.key.clear();
-        self.team_heal_cache.cache.clear();
+        self.team_heal_cache.clear();
     }
 
     fn is_select(&self) -> bool {
@@ -95,12 +154,15 @@ impl HelpRate {
             return;
         }
 
-        let mut info_list: Vec<Info> = Vec::with_capacity(members.len());
-        let mut healer_key = String::new();
-        let mut healer_full_key = String::new();
-        let mut sub_healer_key = String::new();
-        let mut other_healer_list: Vec<usize> = Vec::new(); // members 内の位置
-        let mut self_healer_list: Vec<usize> = Vec::new();
+        let mut info_list: [Info; 5] = [Info::default(); 5];
+        let mut info_vec: Vec<Info> = if members.len() > 5 { Vec::with_capacity(members.len()) } else { Vec::new() };
+        let mut healer_base_key = HealerBaseKey::default();
+        let mut healer_full_key = HealerFullKey::default();
+        let mut sub_healer_key = HealerFullKey::default();
+        let mut other_healer_list: [usize; 5] = [0; 5];
+        let mut other_healer_len = 0usize;
+        let mut self_healer_list: [usize; 5] = [0; 5];
+        let mut self_healer_len = 0usize;
 
         for (k, &i) in members.iter().enumerate() {
             let p = &mut pool[i];
@@ -116,45 +178,62 @@ impl HelpRate {
             };
 
             if info.has_heal {
-                let key = format!(
-                    "{},{},{},{},{},{},{},{},",
-                    base.name,
-                    base.type_name,
-                    js::to_fixed(p.nature_genki_multiplier, 2),
-                    js::to_fixed(p.self_heal, 3),
-                    js::to_fixed(p.other_heal, 3),
-                    js::to_fixed(p.ceil_skill_rate, 3),
-                    js::to_fixed(p.bag_full_help_num, 3),
-                    info.morning_limit,
-                );
-                let sub_key = format!("{},{},", js::to_fixed(p.morning_heal_genki, 3), p.speed);
+                let base_part = HealerBasePart {
+                    base: p.base as u16,
+                    ngm: quantize(p.nature_genki_multiplier, 100.0),
+                    self_heal: quantize(p.self_heal, 1000.0),
+                    other_heal: quantize(p.other_heal, 1000.0),
+                    ceil_skill_rate: quantize(p.ceil_skill_rate, 1000.0),
+                    bag_full_help_num: quantize(p.bag_full_help_num, 1000.0),
+                    morning_limit: info.morning_limit as u16,
+                };
+                let part = HealerFullPart {
+                    base: base_part,
+                    morning_heal_genki: quantize(p.morning_heal_genki, 1000.0),
+                    speed_bits: js::num_key(p.speed),
+                };
                 if truthy(p.other_heal) {
-                    healer_key.push_str(&key);
-                    healer_full_key.push_str(&key);
-                    healer_full_key.push_str(&sub_key);
-                    other_healer_list.push(k);
+                    healer_base_key.push(base_part);
+                    healer_full_key.push(part);
+                    if other_healer_len < 5 {
+                        other_healer_list[other_healer_len] = k;
+                        other_healer_len += 1;
+                    }
                 } else {
-                    sub_healer_key.push_str(&key);
-                    sub_healer_key.push_str(&sub_key);
-                    self_healer_list.push(k);
+                    sub_healer_key.push(part);
+                    if self_healer_len < 5 {
+                        self_healer_list[self_healer_len] = k;
+                        self_healer_len += 1;
+                    }
                 }
             }
-            info_list.push(info);
+            if members.len() <= 5 {
+                info_list[k] = info;
+            } else {
+                info_vec.push(info);
+            }
         }
+        let info_slice: &mut [Info] = if members.len() <= 5 { &mut info_list[..members.len()] } else { &mut info_vec };
 
-        if self.team_heal_cache.key != healer_key {
-            self.team_heal_cache = TeamHealCache { key: healer_key, cache: HashMap::new() };
+        if self.is_select() {
+            if self.last_select_base_key != healer_base_key {
+                self.last_select_base_key = healer_base_key;
+                self.team_heal_cache.clear();
+            }
+        } else if self.team_heal_cache.len() >= TEAM_HEAL_CACHE_LIMIT {
+            self.team_heal_cache.clear();
         }
 
         let day_length = self.day_length;
         let check_freq = self.check_freq;
-        let mut caches = &mut self.team_heal_cache.cache;
+        let mut caches = &mut self.team_heal_cache;
+        let mut tmp_heal_buf: Vec<HealEvent> = Vec::with_capacity(32);
 
         for lp in 0..2 {
-            let (key, healer_list) = if lp == 0 {
-                (healer_full_key.clone(), &other_healer_list)
+            let (key, healer_list): (HealerFullKey, &[usize]) = if lp == 0 {
+                (healer_full_key, &other_healer_list[..other_healer_len])
             } else {
-                (sub_healer_key.clone(), &self_healer_list)
+                (sub_healer_key, &self_healer_list[..self_healer_len])
             };
 
             if !caches.contains_key(&key) {
@@ -165,16 +244,16 @@ impl HelpRate {
                         pool[pi].other_heal_list.clear();
 
                         let pokemon_is_dark = pool[pi].base().type_name == "あく";
-                        let mut all_heal_list: Vec<HealEvent> = Vec::new();
+                        tmp_heal_buf.clear();
                         for &si in members {
                             if pool[si].skill().kind == SkillKind::Nightmare && pokemon_is_dark {
                                 continue;
                             }
-                            all_heal_list.extend_from_slice(&pool[si].other_heal_list);
+                            tmp_heal_buf.extend_from_slice(&pool[si].other_heal_list);
                         }
-                        all_heal_list.sort_by(|a, b| js::cmp_num(a.time, b.time));
+                        tmp_heal_buf.sort_by(|a, b| js::cmp_num(a.time, b.time));
 
-                        simulate_day(&mut pool[pi], &mut info_list[k], &all_heal_list, day_length, check_freq);
+                        simulate_day(&mut pool[pi], &mut info_slice[k], &tmp_heal_buf, day_length, check_freq);
                     }
                 }
 
@@ -183,12 +262,14 @@ impl HelpRate {
                     other_list: healer_list.iter().map(|&k| pool[members[k]].other_heal_list.clone()).collect(),
                     sub: HashMap::new(),
                 };
-                caches.insert(key.clone(), node);
+                caches.insert(key, node);
             } else {
                 let node = &caches[&key];
                 for (n, &k) in healer_list.iter().enumerate() {
-                    pool[members[k]].self_heal_list = node.self_list[n].clone();
-                    pool[members[k]].other_heal_list = node.other_list[n].clone();
+                    pool[members[k]].self_heal_list.clear();
+                    pool[members[k]].self_heal_list.extend_from_slice(&node.self_list[n]);
+                    pool[members[k]].other_heal_list.clear();
+                    pool[members[k]].other_heal_list.extend_from_slice(&node.other_list[n]);
                 }
             }
             caches = &mut caches.get_mut(&key).expect("キャッシュが存在しません").sub;
@@ -197,15 +278,15 @@ impl HelpRate {
         // 手伝い回数の増加率を計算
         for (j, &pi) in members.iter().enumerate() {
             let pokemon_is_dark = pool[pi].base().type_name == "あく";
-            let mut all_heal_list: Vec<HealEvent> = Vec::new();
+            tmp_heal_buf.clear();
             for &si in members {
                 if si == pi {
-                    all_heal_list.extend_from_slice(&pool[si].self_heal_list);
+                    tmp_heal_buf.extend_from_slice(&pool[si].self_heal_list);
                 } else {
                     if pool[si].skill().kind == SkillKind::Nightmare && pokemon_is_dark {
                         continue;
                     }
-                    all_heal_list.extend_from_slice(&pool[si].other_heal_list);
+                    tmp_heal_buf.extend_from_slice(&pool[si].other_heal_list);
                 }
             }
             let p = &pool[pi];
@@ -213,21 +294,22 @@ impl HelpRate {
                 && p.self_heal <= 0.0
                 && p.other_heal <= 0.0
             {
-                all_heal_list.extend_from_slice(add);
+                tmp_heal_buf.extend_from_slice(add);
             }
-            all_heal_list.sort_by(|a, b| js::cmp_num(a.time, b.time));
+            tmp_heal_buf.sort_by(|a, b| js::cmp_num(a.time, b.time));
 
             let result = self.get_help_rate_with(
-                &all_heal_list,
+                &tmp_heal_buf,
                 0.0,
                 p.morning_heal_genki,
-                info_list[j].morning_limit,
+                info_slice[j].morning_limit,
                 p.nature_genki_multiplier,
             );
             let p = &mut pool[pi];
             p.day_help_rate = result.day;
             p.night_help_rate = result.night;
-            p.all_heal_list = all_heal_list;
+            p.all_heal_list.clear();
+            p.all_heal_list.extend_from_slice(&tmp_heal_buf);
         }
     }
 
@@ -248,26 +330,27 @@ impl HelpRate {
             return HelpRateResult { day: 2.22, night: 2.22 };
         }
 
-        let mut cache_key = Vec::with_capacity(4 + heal_list.len() * 2);
-        cache_key.extend([
+        self.key_buf.clear();
+        self.key_buf.extend([
             js::num_key(morning_genki),
             js::num_key(morning_heal_genki),
             js::num_key(morning_limit),
             js::num_key(genki_multiplier),
         ]);
         for h in heal_list {
-            cache_key.push(js::num_key(h.effect));
-            cache_key.push(js::num_key(h.time));
+            self.key_buf.push(js::num_key(h.effect));
+            self.key_buf.push(js::num_key(h.time));
         }
-        if let Some(&cached) = self.help_rate_cache.get(&cache_key) {
+        if let Some(&cached) = self.help_rate_cache.get(self.key_buf.as_slice()) {
             return cached;
         }
 
-        let mut list: Vec<HealEvent> = heal_list.to_vec();
-        if list.last().is_none_or(|h| h.time != self.day_length) {
-            list.push(HealEvent { effect: 0.0, time: self.day_length, night: false });
+        self.event_buf.clear();
+        self.event_buf.extend_from_slice(heal_list);
+        if self.event_buf.last().is_none_or(|h| h.time != self.day_length) {
+            self.event_buf.push(HealEvent { effect: 0.0, time: self.day_length, night: false });
         }
-        list.push(HealEvent { effect: 0.0, time: 86400.0, night: true });
+        self.event_buf.push(HealEvent { effect: 0.0, time: 86400.0, night: true });
 
         let mut genki = morning_genki;
         let mut day_rate = 0.0;
@@ -277,7 +360,7 @@ impl HelpRate {
             day_rate = 0.0;
             night_rate = 0.0;
             let mut t = 0.0;
-            for h in &list {
+            for h in &self.event_buf {
                 let mut past = h.time - t;
                 let mut add = 0.0;
                 for (border, effect) in GENKI_LIST {
@@ -309,6 +392,7 @@ impl HelpRate {
         if self.help_rate_cache.len() >= HELP_RATE_CACHE_LIMIT {
             self.help_rate_cache.clear();
         }
+        let cache_key: Box<[u64]> = self.key_buf.as_slice().into();
         self.help_rate_cache.insert(cache_key, result);
         result
     }

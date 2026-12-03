@@ -22,6 +22,7 @@ pub mod help_rate;
 pub mod history;
 pub mod js;
 pub mod prob_border;
+pub mod sim_cache;
 pub mod sim_pokemon;
 pub mod simulator;
 pub mod team_sim;
