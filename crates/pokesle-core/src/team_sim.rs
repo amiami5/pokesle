@@ -400,6 +400,9 @@ pub fn simulate_team(input: &TeamInput, progress: &(dyn Fn(usize) + Sync)) -> Re
             if suimin_count < req.suimin_exp || sp_berry < req_berry || sp_food < req_food || sp_skill < req_skill {
                 return Ok(());
             }
+            if req.healer && !members.iter().any(|&i| is_team_healer(&pool[i])) {
+                return Ok(());
+            }
             for (t, n) in &required_type_num {
                 let cnt = members.iter().filter(|&&i| pool[i].base().type_name == *t).count() as f64;
                 if cnt < *n {
@@ -898,6 +901,12 @@ pub fn simulate_box(config: &Config, box_list: &[BoxPokemon], evaluate_table: Op
     Ok(out.into_iter().flatten().collect())
 }
 
+/// チーム条件「ヒーラー必須」の対象ポケモンか（ピンプク系を除くげんきオールS持ち）
+fn is_team_healer(p: &SimPokemon) -> bool {
+    p.skill().kind == SkillKind::GenkiAllS
+        && !matches!(p.base().name.as_str(), "ピンプク" | "ラッキー" | "ハピナス")
+}
+
 fn pick_candidates(
     pokemon_list: &[BoxResult],
     ts: &crate::config::TeamSimulationConfig,
@@ -1000,7 +1009,6 @@ pub fn run_team_simulation(
         }
     }
     let pickup = 5usize.saturating_sub(fixed.iter().map(|x| x.box_index()).collect::<HashSet<_>>().len());
-    let target_num = targets.len();
 
     // げんき計算のキャッシュを効かせるため、ヒーラー、自身回復、その他の順に並べる
     let truthy = |x: f64| x != 0.0 && !x.is_nan();
@@ -1008,6 +1016,14 @@ pub fn run_team_simulation(
     ordered.extend(targets.iter().filter(|p| !truthy(p.other_heal) && truthy(p.self_heal)).cloned());
     ordered.extend(targets.iter().filter(|p| !truthy(p.other_heal) && !truthy(p.self_heal)).cloned());
     let mut targets = ordered;
+
+    // ヒーラー指定があるのに対象ポケモン(固定枠+候補枠)にいなければ追加
+    if ts.require.healer && !fixed.iter().any(is_team_healer) && !targets.iter().any(is_team_healer) {
+        match rest.iter().filter(|x| is_team_healer(x)).max_by(|a, b| js::cmp_num(a.score, b.score)) {
+            Some(top) => targets.push(top.clone()),
+            None => return Ok(TeamSimulationResult { target_day: ts.day, team_list: Vec::new() }),
+        }
+    }
 
     // タイプ指定があるのに対象ポケモンがいなければ追加
     for berry in &m.berries {
@@ -1020,6 +1036,8 @@ pub fn run_team_simulation(
             }
         }
     }
+
+    let target_num = targets.len();
 
     // 組み合わせを Worker(スレッド)ごとに分割
     let worker_num = config.thread_num();
@@ -1299,5 +1317,67 @@ mod tests {
         config.simulation.fix_include_current = true;
         let on_res = run_team_simulation(&config, &box_list, Some(&table), &req, &|_| {}).unwrap();
         assert!(has_pika(&on_res));
+    }
+
+    fn simple_box(index: usize, name: &str, lv: f64, food: &str) -> BoxPokemon {
+        BoxPokemon {
+            index,
+            name: name.into(),
+            lv,
+            skill_lv: Some(1.0),
+            food_list: vec![food.into(), food.into(), food.into()],
+            sub_skill_list: vec![String::new(); 5],
+            nature: "まじめ".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn require_healer_includes_at_least_one_eligible_healer() {
+        let mut config = Config::default_config();
+        config.simulation.bag_over_operation = false;
+        config.simulation.fix = false;
+        config.team_simulation.max_rank_berry = 10.0;
+        config.team_simulation.max_rank_food = 0.0;
+        config.team_simulation.max_rank_all = 0.0;
+        config.team_simulation.max_rank_not_support = 0.0;
+        config.team_simulation.require.healer = true;
+
+        let req = TeamSimulationRequest {
+            target_day: Some(0.0),
+            until_sunday: false,
+            target_hour: 24.0,
+            initial_cooking_change: 0.0,
+            initial_cooking_power_up: 0.0,
+            before_energy: 0.0,
+        };
+
+        // 対象外ヒーラーのみ(ハピナス・ツボツボ・クレセリア・ヤドキング・カイリュー)では編成が成立しない
+        let non_healers = vec![
+            simple_box(0, "ハピナス", 50.0, "とくせんエッグ"),
+            simple_box(1, "ツボツボ", 50.0, "きのみジュース"),
+            simple_box(2, "クレセリア", 50.0, "あったかジンジャー"),
+            simple_box(3, "ヤドキング", 50.0, "リラックスカカオ"),
+            simple_box(4, "カイリュー", 50.0, "げきからハーブ"),
+        ];
+        let res_empty = run_team_simulation(&config, &non_healers, None, &req, &|_| {}).unwrap();
+        assert!(res_empty.team_list.is_empty());
+
+        // 対象ヒーラー(サーナイト・パーモット)が2体含まれる場合も1匹に限定せず両方含むチームも許容される
+        let with_healers = vec![
+            simple_box(0, "サーナイト", 50.0, "とくせんリンゴ"),
+            simple_box(1, "パーモット", 50.0, "リラックスカカオ"),
+            simple_box(2, "ライチュウ", 50.0, "とくせんリンゴ"),
+            simple_box(3, "バクフーン", 50.0, "あったかジンジャー"),
+            simple_box(4, "オーダイル", 50.0, "マメミート"),
+        ];
+        let res_ok = run_team_simulation(&config, &with_healers, None, &req, &|_| {}).unwrap();
+        assert_eq!(res_ok.team_list.len(), 1);
+        let healer_count = res_ok.team_list[0]
+            .pokemon_list
+            .iter()
+            .filter(|m| matches!(m, TeamMember::Pokemon { pokemon, .. } if is_team_healer(pokemon)))
+            .count();
+        assert_eq!(healer_count, 2);
     }
 }
