@@ -30,6 +30,12 @@ pub struct TeamView {
     job: Option<Job<TeamSimulationResult>>,
     /// 結果と、計算に使った設定
     result: Option<(TeamSimulationResult, Config)>,
+    /// スコア降順で計算済みの結果キャッシュ
+    cached_score_result: Option<(TeamSimulationResult, Config)>,
+    /// 最終エナジー降順で計算済みの結果キャッシュ
+    cached_energy_result: Option<(TeamSimulationResult, Config)>,
+    /// 直近のシミュレーション実行条件(並び順切替時の片側再計算用)
+    last_sim_params: Option<(Config, TeamSimulationRequest)>,
     /// 実行中の計算に使っている設定
     job_config: Option<Config>,
     error: String,
@@ -53,6 +59,9 @@ impl Default for TeamView {
             before_energy: 0.0,
             job: None,
             result: None,
+            cached_score_result: None,
+            cached_energy_result: None,
+            last_sim_params: None,
             job_config: None,
             error: String::new(),
             edit: None,
@@ -76,7 +85,13 @@ impl TeamView {
             self.job = None;
             match r {
                 Ok(r) => {
-                    self.result = Some((r, self.job_config.take().unwrap_or_else(|| shared.config.clone())));
+                    let cfg = self.job_config.take().unwrap_or_else(|| shared.config.clone());
+                    if cfg.team_simulation.sort_by_energy {
+                        self.cached_energy_result = Some((r.clone(), cfg.clone()));
+                    } else {
+                        self.cached_score_result = Some((r.clone(), cfg.clone()));
+                    }
+                    self.result = Some((r, cfg));
                     self.error.clear();
                 }
                 Err(e) => self.error = e,
@@ -300,9 +315,8 @@ impl TeamView {
                 if style::form_button(ui, "シミュレーション実行", style::ButtonKind::Execute).clicked() {
                     let mut config = shared.sim_config();
                     config.team_simulation.cooking_num = self.cooking_num;
-                    self.job_config = Some(config.clone());
-                    let list = shared.box_file.list.clone();
-                    let table = shared.usable_evaluate_table().cloned();
+                    let sort_by_energy = ResultSetting::load(&shared.config).sort_by_energy;
+                    config.team_simulation.sort_by_energy = sort_by_energy;
                     let request = TeamSimulationRequest {
                         target_day: if self.one_day_only { Some(0.0) } else { (self.target_day >= 0).then_some(self.target_day as f64) },
                         until_sunday: !self.one_day_only && self.target_day >= 0,
@@ -311,10 +325,10 @@ impl TeamView {
                         initial_cooking_power_up: self.initial_cooking_power_up,
                         before_energy: self.before_energy,
                     };
-                    self.job = Some(Job::spawn(ui.ctx(), move |p| {
-                        p.set(0.0, "チームを探索しています…");
-                        run_team_simulation(&config, &list, table.as_ref(), &request, &|v| p.set(v, ""))
-                    }));
+                    self.cached_score_result = None;
+                    self.cached_energy_result = None;
+                    self.last_sim_params = Some((config.clone(), request.clone()));
+                    self.start_simulation(ui.ctx(), shared, config, request);
                 }
             });
             self.lv_pending.retain(|&i, lv| shared.box_file.list.get(i).is_some_and(|p| p.lv != *lv));
@@ -347,6 +361,7 @@ impl TeamView {
                 shared.save_config();
             }
         });
+        self.sync_sort_mode(ui.ctx(), shared);
         if shared.box_file.list.is_empty() {
             ui.label("ボックスにポケモンを登録してください");
         }
@@ -407,7 +422,38 @@ impl TeamView {
         {
             self.edit = Some(PokemonEdit::new(Some(i), Some(p.clone())));
         }
-    
+    }
+
+    fn start_simulation(&mut self, ctx: &egui::Context, shared: &Shared, config: Config, request: TeamSimulationRequest) {
+        self.job_config = Some(config.clone());
+        let list = shared.box_file.list.clone();
+        let table = shared.usable_evaluate_table().cloned();
+        self.job = Some(Job::spawn(ctx, move |p| {
+            p.set(0.0, "チームを探索しています…");
+            run_team_simulation(&config, &list, table.as_ref(), &request, &|v| p.set(v, ""))
+        }));
+    }
+
+    /// 並び順設定と現在の表示結果の抽出モードを同期する。
+    /// 切替先のキャッシュがあれば再計算せず切り替え、無ければ同じ条件で1回だけ再計算する。
+    fn sync_sort_mode(&mut self, ctx: &egui::Context, shared: &Shared) {
+        if self.job.is_some() || !self.error.is_empty() {
+            return;
+        }
+        let want_energy = ResultSetting::load(&shared.config).sort_by_energy;
+        let Some((_, current_cfg)) = &self.result else {
+            return;
+        };
+        if current_cfg.team_simulation.sort_by_energy == want_energy {
+            return;
+        }
+        let cached = if want_energy { &self.cached_energy_result } else { &self.cached_score_result };
+        if let Some(cached) = cached {
+            self.result = Some(cached.clone());
+        } else if let Some((mut cfg, req)) = self.last_sim_params.clone() {
+            cfg.team_simulation.sort_by_energy = want_energy;
+            self.start_simulation(ctx, shared, cfg, req);
+        }
     }
 
     fn edit_window(&mut self, ctx: &egui::Context, shared: &mut Shared) {
