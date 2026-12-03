@@ -28,13 +28,15 @@ pub struct ResultSetting {
     pub detail: bool,
     /// 食材情報
     pub food: bool,
+    /// 最終エナジー降順で並べる（false のときはスコア降順）
+    pub sort_by_energy: bool,
 }
 
 impl ResultSetting {
     pub fn load(c: &Config) -> ResultSetting {
         let r = c.team_simulation.extra.get("result");
         let get = |k: &str| r.and_then(|v| v.get(k)).and_then(|v| v.as_bool()).unwrap_or(false);
-        ResultSetting { detail: get("detail"), food: get("food") }
+        ResultSetting { detail: get("detail"), food: get("food"), sort_by_energy: get("sortByEnergy") }
     }
 
     pub fn save(self, c: &mut Config) {
@@ -42,6 +44,7 @@ impl ResultSetting {
         if let Some(m) = r.as_object_mut() {
             m.insert("detail".into(), self.detail.into());
             m.insert("food".into(), self.food.into());
+            m.insert("sortByEnergy".into(), self.sort_by_energy.into());
         }
     }
 }
