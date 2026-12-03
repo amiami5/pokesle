@@ -441,6 +441,8 @@ pub struct TeamRequire {
     pub day_help_rate: f64,
     pub night_help_rate: f64,
     pub suimin_exp: f64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub healer: bool,
     pub specialty_num: HashMap<String, f64>,
     pub type_num: HashMap<String, f64>,
 }

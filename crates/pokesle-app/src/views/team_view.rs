@@ -518,6 +518,9 @@ fn require_setting(ui: &mut egui::Ui, c: &mut Config) -> bool {
     if r.suimin_exp > 0.0 {
         parts.push(format!("睡眠EXPボーナス{}匹以上", js_num(r.suimin_exp)));
     }
+    if r.healer {
+        parts.push("ヒーラー1匹以上".to_string());
+    }
     for k in ["きのみ", "食材", "スキル"] {
         if sp(k) > 0.0 {
             parts.push(format!("{k}とくい{}匹以上", js_num(sp(k))));
@@ -548,6 +551,12 @@ fn require_setting(ui: &mut egui::Ui, c: &mut Config) -> bool {
             for k in ["きのみ", "食材", "スキル"] {
                 row(ui, &format!("{k}とくい"), r.specialty_num.entry(k.to_string()).or_insert(0.0), "匹以上");
             }
+            style::th(ui, "ヒーラー");
+            changed |= ui
+                .checkbox(&mut r.healer, "1匹以上編成する")
+                .on_hover_text("ピンプク系・ツボツボ・クレセリア・単体回復・自己回復を除くげんきオールS持ちが対象")
+                .changed();
+            ui.end_row();
             for ty in TYPE_ORDER {
                 let color = m.berries.iter().find(|b| b.type_name == ty).and_then(|b| parse_color(&b.type_color)).unwrap_or(style::th_color());
                 ui.label(egui::RichText::new(ty).strong().color(color));
