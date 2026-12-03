@@ -659,13 +659,18 @@ fn fix_setting(ui: &mut egui::Ui, c: &mut Config, box_list: &[BoxPokemon]) -> bo
         let s = &mut c.simulation;
         grid(ui, "fix_grid", |ui| {
             th(ui, "育成仮定");
-            changed |= ui.checkbox(&mut s.fix, "する").changed();
+            ui.vertical(|ui| {
+                changed |= ui.checkbox(&mut s.fix, "する").changed();
+                ui.add_enabled_ui(s.fix, |ui| {
+                    changed |= ui.checkbox(&mut s.fix_include_current, "育成前（現時点の上位）もチーム候補に残す").changed();
+                    small(ui, "育成仮定で弱体化する場合や、足切りで押し出される現時点のポケモンも候補に含めます（候補数が増えるため計算時間が大幅に増えます）。", 400.0);
+                });
+            });
             ui.end_row();
 
-            let fix = s.fix;
             th(ui, "仮定条件");
             ui.vertical(|ui| {
-                ui.add_enabled_ui(fix, |ui| {
+                ui.add_enabled_ui(s.fix, |ui| {
                     changed |= ui.checkbox(&mut s.fix_check_list, "厳選チェックリストに該当").changed();
                     ui.horizontal(|ui| {
                         ui.label("エナジー厳選度");
@@ -706,7 +711,7 @@ fn fix_setting(ui: &mut egui::Ui, c: &mut Config, box_list: &[BoxPokemon]) -> bo
             th(ui, "Lv");
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
-                    ui.add_enabled_ui(fix && s.fix_resource_mode != 1.0, |ui| {
+                    ui.add_enabled_ui(s.fix && s.fix_resource_mode != 1.0, |ui| {
                         changed |= opt_number(ui, "fix_lv", &mut s.fix_lv, false);
                     });
                     ui.label("Lvまで育てたと仮定");
@@ -717,11 +722,11 @@ fn fix_setting(ui: &mut egui::Ui, c: &mut Config, box_list: &[BoxPokemon]) -> bo
 
             th(ui, "進化");
             ui.vertical(|ui| {
-                ui.add_enabled_ui(fix && s.fix_resource_mode != 1.0, |ui| {
+                ui.add_enabled_ui(s.fix && s.fix_resource_mode != 1.0, |ui| {
                     changed |= ui.checkbox(&mut s.fix_evolve, "最終進化にしたと仮定").changed();
                 });
                 small(ui, "イーブイ等、複数の進化先がある場合は全ての進化先をシミュレーションします。", 400.0);
-                ui.add_enabled_ui(fix, |ui| {
+                ui.add_enabled_ui(s.fix, |ui| {
                     changed |= ui.checkbox(&mut s.fix_evolve_exclude_sleep, "睡眠時間が必要な進化を除く").changed();
                 });
             });
@@ -729,7 +734,7 @@ fn fix_setting(ui: &mut egui::Ui, c: &mut Config, box_list: &[BoxPokemon]) -> bo
 
             th(ui, "サブスキルの種");
             ui.vertical(|ui| {
-                ui.add_enabled_ui(fix, |ui| {
+                ui.add_enabled_ui(s.fix, |ui| {
                     changed |= ui.checkbox(&mut s.fix_sub_skill_seed, "最大まで与えたものとして仮定").changed();
                 });
                 small(ui, "サブスキルの種を与えたと仮定", 400.0);
@@ -738,7 +743,7 @@ fn fix_setting(ui: &mut egui::Ui, c: &mut Config, box_list: &[BoxPokemon]) -> bo
 
             th(ui, "メインスキルの種");
             ui.vertical(|ui| {
-                ui.add_enabled_ui(fix, |ui| {
+                ui.add_enabled_ui(s.fix, |ui| {
                     ui.horizontal(|ui| {
                         for (v, l) in [(0.0, "なし"), (1.0, "厳選設定のスキルレベルまで"), (2.0, "最大")] {
                             changed |= ui.radio_value(&mut s.fix_skill_seed, v, l).changed();
@@ -751,7 +756,7 @@ fn fix_setting(ui: &mut egui::Ui, c: &mut Config, box_list: &[BoxPokemon]) -> bo
 
             th(ui, "おやすみリボン");
             ui.vertical(|ui| {
-                ui.add_enabled_ui(fix, |ui| {
+                ui.add_enabled_ui(s.fix, |ui| {
                     changed |= ui.checkbox(&mut s.fix_sleep_ribbon, "2000時間まで寝たと仮定").changed();
                 });
                 small(ui, "2000時間未満のポケモンは睡眠時間2000時間として計算します（2000時間以上の場合はそのまま）。", 400.0);

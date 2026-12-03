@@ -379,6 +379,9 @@ pub struct SimulationConfig {
     pub fix_skill_seed: f64,
     #[serde(default, deserialize_with = "de_truthy")]
     pub fix_sleep_ribbon: bool,
+    /// 育成仮定ON時、育成前の状態(現時点の上位候補)もチーム候補に残す
+    #[serde(default, deserialize_with = "de_truthy")]
+    pub fix_include_current: bool,
     #[serde(deserialize_with = "de_truthy")]
     pub fix_check_list: bool,
     #[serde(deserialize_with = "de_opt_num")]
