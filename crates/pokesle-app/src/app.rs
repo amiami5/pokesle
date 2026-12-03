@@ -50,6 +50,8 @@ pub struct Shared {
     pub ocr_setting: storage::OcrSetting,
     /// Google Cloud Vision の利用回数(認識するたびに増える。保存は呼び出し側が行う)
     pub vision_usage: std::sync::Arc<std::sync::Mutex<pokesle_ocr::google_vision::VisionUsage>>,
+    /// チームシミュレーションの永続キャッシュ（`data/team-sim-cache.json`）
+    pub team_sim_cache: std::sync::Arc<std::sync::Mutex<pokesle_core::sim_cache::TeamSimCache>>,
     pub status: String,
 }
 
@@ -171,6 +173,7 @@ impl App {
                 ui_setting,
                 ocr_setting: storage::load_ocr_setting(),
                 vision_usage: std::sync::Arc::new(std::sync::Mutex::new(storage::load_vision_usage())),
+                team_sim_cache: std::sync::Arc::new(std::sync::Mutex::new(storage::load_team_sim_cache())),
                 status: String::new(),
             },
             box_view,

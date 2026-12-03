@@ -1,6 +1,7 @@
 //! チームシミュレーション(本家 `models/simulation/team-simulator.ts` と `pages/simulation.vue` の計算部分)
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use rayon::prelude::*;
 
@@ -150,24 +151,692 @@ fn for_each_combination(pickup: usize, target_num: usize, top_list: &[usize], sc
     }
 }
 
+/// 1スレッド分のチーム評価コンテキスト（ホットループ用の作業バッファを保持）
+pub(crate) struct TeamEvalEnv<'a> {
+    config: &'a Config,
+    pub(crate) pool: Vec<SimPokemon>,
+    box_pokemon_list: &'a [BoxPokemon],
+    sort_by_energy: bool,
+    food_len: usize,
+    night_cap: Option<NightCapPikachu>,
+    cooking_chance_cache: HashMap<u64, ChanceWeekEffect>,
+    target_cooking_list: Vec<EvaluatedCooking>,
+    cooking_timing_list: Vec<(f64, usize)>,
+    is_sunday_list: Vec<bool>,
+    initial_change: f64,
+    initial_pot_up: f64,
+    pub(crate) has_initial_buff: bool,
+    food_energy_map: Vec<Option<f64>>,
+    event_food_idx: Option<usize>,
+    simulator: PokemonSimulator,
+    help_rate: HelpRate,
+    multi_day: bool,
+    pub(crate) day_length: f64,
+    default_food_num: Vec<f64>,
+    required_type_num: Vec<(String, f64)>,
+    metronome_len: f64,
+    req_berry: f64,
+    req_food: f64,
+    req_skill: f64,
+    pool_candy_limit: Vec<f64>,
+    foods_by_energy: Vec<(usize, f64)>,
+    add_food_num: Vec<f64>,
+    food_num: Vec<f64>,
+    use_food_num: Vec<f64>,
+    cooking_results: Vec<CookingResult>,
+    remain: Vec<(usize, f64, f64)>,
+}
+
+impl<'a> TeamEvalEnv<'a> {
+    pub(crate) fn new(
+        config: &'a Config,
+        pool: Vec<SimPokemon>,
+        box_pokemon_list: &'a [BoxPokemon],
+    ) -> Self {
+        let m = master();
+        let sim = &config.simulation;
+        let ts = &config.team_simulation;
+        let sort_by_energy = ts.sort_by_energy;
+        let food_len = m.foods.len();
+        let free_candy = config.candy.free_candy();
+
+        let night_cap = if ts.night_cap_pikachu > 0.0 {
+            let mut p = NightCapPikachu::get(ts.night_cap_pikachu);
+            let berry_list: Option<Vec<String>> = if sim.field == "ワカクサ本島" {
+                Some(sim.berry_list.clone())
+            } else {
+                m.field(&sim.field).and_then(|f| f.berry_list.clone())
+            };
+            if berry_list.is_some_and(|l| l.iter().any(|x| x == "ウブ")) {
+                p.b_ep_d *= 2.0;
+            }
+            Some(p)
+        } else {
+            None
+        };
+
+        let cooking_list = cooking::evaluate_lv_list(Some(sim));
+        let sort_desc = |mut l: Vec<EvaluatedCooking>| {
+            l.sort_by(|a, b| js::cmp_num(b.fix_add_energy, a.fix_add_energy));
+            l
+        };
+        let target_cooking_list: Vec<EvaluatedCooking> = match sim.cooking_type() {
+            Some(t) => sort_desc(
+                cooking_list.iter().filter(|c| c.cooking().cooking_type == t && (c.enable || c.cooking().food_num == 0.0)).cloned().collect(),
+            ),
+            None => {
+                if sim.cooking_type.as_deref().is_some_and(|x| !x.is_empty()) {
+                    Vec::new()
+                } else {
+                    sort_desc(
+                        cooking_list
+                            .iter()
+                            .filter(|c| sim.enable_cooking.get(&c.cooking().name).copied().unwrap_or(false) || c.cooking().food_num == 0.0)
+                            .cloned()
+                            .collect(),
+                    )
+                }
+            }
+        };
+
+        let mut cooking_timing_list: Vec<(f64, usize)> = Vec::new();
+        match ts.day {
+            Some(day) if ts.until_sunday => {
+                let total_slots = ((7.0 - day).max(1.0) * 3.0) as usize;
+                let num = ts.cooking_num.max(0.0).ceil() as usize;
+                let offset = total_slots.saturating_sub(num);
+                for k in 0..num {
+                    let slot = offset + k;
+                    cooking_timing_list.push(((day + (slot / 3) as f64) % 7.0, slot % 3));
+                }
+            }
+            Some(day) => {
+                let mut i = 0.0;
+                while i < ts.cooking_num {
+                    cooking_timing_list.push(((day + (i / 3.0).floor()) % 7.0, (i % 3.0) as usize));
+                    i += 1.0;
+                }
+            }
+            None => {
+                for i in 0..21 {
+                    cooking_timing_list.push(((i / 3) as f64, i % 3));
+                }
+            }
+        }
+        let is_sunday_list: Vec<bool> = cooking_timing_list.iter().map(|&(w, _)| w == 6.0).collect();
+
+        let mut food_common_rate = match ts.day {
+            None => ((2.0 * 0.1 + 0.9) * 6.0 + (3.0 * 0.3 + 0.7)) / 7.0,
+            Some(6.0) => 1.3,
+            Some(_) => 1.1,
+        };
+        let initial_change = ts.initial_cooking_change.unwrap_or(0.0);
+        let initial_pot_up = ts.initial_cooking_power_up.filter(|v| *v != 0.0 && !v.is_nan()).unwrap_or(0.0);
+        let has_initial_buff = (initial_change != 0.0 && !initial_change.is_nan()) || initial_pot_up != 0.0;
+        if initial_change != 0.0 && !initial_change.is_nan() {
+            food_common_rate = 0.0;
+            let length = if ts.day.is_some() { 3 } else { 21 };
+            let capped_initial = js::min(initial_change.max(0.0), 0.7);
+            let mut no_success = 1.0;
+            for i in 0..length {
+                let sunday = i >= 18 || ts.day == Some(6.0);
+                let base = if sunday { 0.3 } else { 0.1 };
+                let success = js::min(base + capped_initial * no_success, 1.0);
+                no_success *= 1.0 - success;
+                food_common_rate += 1.0 + success * if sunday { 2.0 } else { 1.0 };
+            }
+            food_common_rate /= length as f64;
+        }
+        food_common_rate *= sim.cooking_weight;
+        let mut food_energy_map: Vec<Option<f64>> = vec![None; food_len];
+        for c in &cooking_list {
+            let cooking = c.cooking();
+            for cf in &cooking.food_list {
+                let v = m.foods[cf.food].energy * cooking.rate * c.recipe_lv_bonus * c.event_food_rate * food_common_rate;
+                let cur = food_energy_map[cf.food].unwrap_or(0.0);
+                food_energy_map[cf.food] = Some(js::max(if cur == 0.0 || cur.is_nan() { 0.0 } else { cur }, v));
+            }
+        }
+        let event_food_idx = sim.event_bonus.food.as_deref().and_then(|n| m.food_index(n));
+
+        let simulator = PokemonSimulator::new(config.clone(), Mode::Team);
+        let help_rate = HelpRate::new(config, None);
+
+        let multi_day = ts.day.is_none() || (ts.until_sunday && ts.day_length.is_some_and(|d| d > 1.0));
+        let day_length = if ts.day.is_none() {
+            7.0
+        } else if ts.until_sunday {
+            ts.day_length.unwrap_or(1.0).max(1.0)
+        } else {
+            1.0
+        };
+        let mut default_food_num = vec![0.0; food_len];
+        for (name, &v) in &config.food_default_num {
+            if let Some(i) = m.food_index(name) {
+                default_food_num[i] = v;
+            }
+        }
+        let required_type_num: Vec<(String, f64)> = ts.require.type_num.iter().filter(|(_, n)| **n > 0.0).map(|(t, n)| (t.clone(), *n)).collect();
+        let metronome_len = m.metronome_target.len() as f64;
+        let req = &ts.require;
+        let req_berry = req.specialty_num.get("きのみ").copied().unwrap_or(0.0);
+        let req_food = req.specialty_num.get("食材").copied().unwrap_or(0.0);
+        let req_skill = req.specialty_num.get("スキル").copied().unwrap_or(0.0);
+        let pool_candy_limit: Vec<f64> = pool
+            .iter()
+            .map(|p| config.candy.bag.get(&p.base().candy_name).copied().unwrap_or(0.0) + free_candy * 5.0)
+            .collect();
+        let mut foods_by_energy: Vec<(usize, f64)> = (0..food_len).map(|f| (f, m.foods[f].energy)).collect();
+        foods_by_energy.sort_by(|a, b| js::cmp_num(b.1, a.1));
+
+        Self {
+            config,
+            pool,
+            box_pokemon_list,
+            sort_by_energy,
+            food_len,
+            night_cap,
+            cooking_chance_cache: HashMap::new(),
+            target_cooking_list,
+            cooking_timing_list,
+            is_sunday_list,
+            initial_change,
+            initial_pot_up,
+            has_initial_buff,
+            food_energy_map,
+            event_food_idx,
+            simulator,
+            help_rate,
+            multi_day,
+            day_length,
+            default_food_num,
+            required_type_num,
+            metronome_len,
+            req_berry,
+            req_food,
+            req_skill,
+            pool_candy_limit,
+            foods_by_energy,
+            add_food_num: vec![0.0; food_len],
+            food_num: vec![0.0; food_len],
+            use_food_num: vec![0.0; food_len],
+            cooking_results: Vec::with_capacity(21),
+            remain: Vec::with_capacity(food_len),
+        }
+    }
+
+    /// 1チームを評価し、`rank_value > border_score` なら `Some(TeamResult)` を返す
+    pub(crate) fn evaluate_members(&mut self, members: &[usize], border_score: f64) -> Result<Option<TeamResult>, String> {
+        let config = self.config;
+        let sim = &config.simulation;
+        let ts = &config.team_simulation;
+        let req = &ts.require;
+        let mlen = members.len();
+
+        let mut help_bonus_count = 0.0;
+        let mut genki_bonus_count = 0.0;
+        let mut shard_bonus_count = 0.0;
+        let mut suimin_count = 0.0;
+        let mut research_count = 0.0;
+        let mut legend_num = 0;
+        let mut use_total_shard = 0.0;
+        let mut use_candies: [(&str, f64); 5] = [("", 0.0); 5];
+        let mut use_candies_len = 0usize;
+        let mut no_dup: [Option<usize>; 5] = [None; 5];
+        let mut no_dup_len = 0usize;
+        let (mut sp_berry, mut sp_food, mut sp_skill) = (0.0, 0.0, 0.0);
+
+        for &i in members.iter() {
+            let p = &self.pool[i];
+            let base = p.base();
+            let bidx = p.box_index();
+            if no_dup[..no_dup_len].contains(&bidx) {
+                return Ok(None);
+            }
+            no_dup[no_dup_len] = bidx;
+            no_dup_len += 1;
+
+            help_bonus_count += p.has_sub_skill(SubSkillKind::HelpBonus) as i32 as f64;
+            genki_bonus_count += p.has_sub_skill(SubSkillKind::GenkiBonus) as i32 as f64;
+            shard_bonus_count += p.has_sub_skill(SubSkillKind::ShardBonus) as i32 as f64;
+            suimin_count += p.has_sub_skill(SubSkillKind::SleepExpBonus) as i32 as f64;
+            legend_num += base.legend as i32;
+            use_total_shard += p.use_shard;
+            if p.use_candy > 0.0 {
+                let cname = base.candy_name.as_str();
+                let used = if let Some(entry) = use_candies[..use_candies_len].iter_mut().find(|(n, _)| *n == cname) {
+                    entry.1 += p.use_candy;
+                    entry.1
+                } else {
+                    use_candies[use_candies_len] = (cname, p.use_candy);
+                    use_candies_len += 1;
+                    p.use_candy
+                };
+                if used > self.pool_candy_limit[i] {
+                    return Ok(None);
+                }
+            }
+            match base.specialty {
+                Specialty::Berry => sp_berry += 1.0,
+                Specialty::Food => sp_food += 1.0,
+                Specialty::Skill => sp_skill += 1.0,
+                Specialty::All => {}
+            }
+            if sim.research_rank_max && p.has_sub_skill(SubSkillKind::ResearchExpBonus) {
+                research_count += 1.0;
+            }
+        }
+
+        if suimin_count < req.suimin_exp || sp_berry < self.req_berry || sp_food < self.req_food || sp_skill < self.req_skill {
+            return Ok(None);
+        }
+        if req.healer && !members.iter().any(|&i| is_team_healer(&self.pool[i])) {
+            return Ok(None);
+        }
+        for (t, n) in &self.required_type_num {
+            let cnt = members.iter().filter(|&&i| self.pool[i].base().type_name == *t).count() as f64;
+            if cnt < *n {
+                return Ok(None);
+            }
+        }
+        if legend_num >= 2 {
+            let has = |n: &str| members.iter().any(|&i| self.pool[i].base().name == n);
+            if !(legend_num == 2 && has("ラティアス") && has("ラティオス")) {
+                return Ok(None);
+            }
+        }
+        if sim.fix
+            && sim.fix_resource_mode != 0.0
+            && let Some(shard) = config.candy.shard.filter(|x| *x != 0.0)
+            && use_total_shard > shard
+        {
+            return Ok(None);
+        }
+
+        let mut help_boost_counts = [0.0_f64; 5];
+        for (k, &i) in members.iter().enumerate() {
+            let ty = self.pool[i].base().type_name.as_str();
+            let mut names: [&str; 5] = [""; 5];
+            let mut nlen = 0usize;
+            for &j in members {
+                let b = self.pool[j].base();
+                if b.type_name == ty && !names[..nlen].contains(&b.name.as_str()) {
+                    names[nlen] = b.name.as_str();
+                    nlen += 1;
+                }
+            }
+            help_boost_counts[k] = nlen as f64;
+        }
+
+        for &i in members.iter() {
+            let mut p = std::mem::take(&mut self.pool[i]);
+            let ctx = TeamCtx { pool: self.pool.as_slice(), members, self_idx: i };
+            self.simulator.calc_status(&mut p, help_bonus_count, genki_bonus_count, Some(&ctx));
+            self.pool[i] = p;
+        }
+        self.help_rate.calc_team_heal(&mut self.pool, members, None);
+
+        let mut base_spd = [0.0_f64; 5];
+        let mut togedemaru = [0usize; 5];
+        let mut togedemaru_len = 0usize;
+        for (k, &i) in members.iter().enumerate() {
+            base_spd[k] = self.simulator.calc_skill_per_day(&self.pool[i]);
+            if self.pool[i].skill().kind == SkillKind::Hoppesurisuri {
+                togedemaru[togedemaru_len] = k;
+                togedemaru_len += 1;
+            }
+        }
+        let mut total_spd = base_spd;
+        if togedemaru_len > 0 {
+            for _ in 0..10 {
+                let mut next = base_spd;
+                for &e in &togedemaru[..togedemaru_len] {
+                    let executor_spd = total_spd[e];
+                    let select_rate = 1.0 / (mlen as f64 - 1.0);
+                    let power = self.pool[members[e]].fixed_skill_lv + 1.0;
+                    for t in 0..mlen {
+                        if e == t {
+                            continue;
+                        }
+                        let reactivate = 1.0 - (1.0 - self.pool[members[t]].skill_rate).powf(power);
+                        next[t] += executor_spd * select_rate * reactivate;
+                    }
+                }
+                let diff = js::max_of((0..mlen).map(|k| (next[k] - total_spd[k]).abs()));
+                total_spd = next;
+                if diff < 1e-6 {
+                    break;
+                }
+            }
+        }
+
+        let mut energy = 0.0;
+        let mut skill_shard = 0.0;
+        self.add_food_num.fill(0.0);
+        let mut cooking_power_up_effect_list = [0.0_f64; 21];
+        let mut total_cooking_chance_effect = 0.0;
+        for (k, &i) in members.iter().enumerate() {
+            let mut p = std::mem::take(&mut self.pool[i]);
+            let ctx = TeamCtx { pool: self.pool.as_slice(), members, self_idx: i };
+            let opt = HelpOption {
+                team: Some(ctx),
+                box_pokemon_list: self.box_pokemon_list,
+                help_boost_count: Some(help_boost_counts[k]),
+                additional_skill_per_day: total_spd[k] - base_spd[k],
+                ..Default::default()
+            };
+            let r = self.simulator.calc_help(&mut p, &opt);
+            self.pool[i] = p;
+            r?;
+            let p = &mut self.pool[i];
+
+            if p.day_help_rate * 100.0 < ts.require.day_help_rate || p.night_help_rate * 100.0 < ts.require.night_help_rate {
+                return Ok(None);
+            }
+            energy += p.b_ep_d;
+            energy += p.skill_energy_per_day;
+            skill_shard += p.shard;
+            for f in 0..self.food_len {
+                self.add_food_num[f] += p.food_count[f];
+            }
+            p.shard *= self.day_length;
+            p.skill_per_day *= self.day_length;
+
+            let skill_num = (p.skill_per_day / if p.skill().kind == SkillKind::Metronome { self.metronome_len } else { 1.0 }).floor();
+            let mut j = 0.0;
+            while j < skill_num {
+                let slot = if ts.until_sunday && !self.cooking_timing_list.is_empty() {
+                    (j / skill_num * self.cooking_timing_list.len() as f64).floor() as usize
+                } else {
+                    (j / skill_num * 3.0 * self.day_length).floor() as usize
+                };
+                if let Some(s) = cooking_power_up_effect_list.get_mut(slot) {
+                    *s += p.cooking_power_up_effect;
+                }
+                j += 1.0;
+            }
+            total_cooking_chance_effect += p.cooking_chance_effect;
+        }
+        if let Some(nc) = &self.night_cap {
+            for f in 0..self.food_len {
+                self.add_food_num[f] += nc.food_count[f];
+            }
+        }
+
+        if self.day_length != 1.0 {
+            energy *= self.day_length;
+            skill_shard *= self.day_length;
+            total_cooking_chance_effect *= self.day_length;
+            for x in &mut self.add_food_num {
+                *x *= self.day_length;
+            }
+        }
+        for f in 0..self.food_len {
+            self.food_num[f] = self.default_food_num[f] + self.add_food_num[f];
+        }
+        self.use_food_num.fill(0.0);
+
+        self.cooking_results.clear();
+        let mut remain_food_energy = 0.0;
+        if sim.cooking_weight > 0.0 {
+            let mut selected: [Option<(usize, f64, bool, usize)>; 21] = [None; 21];
+            let meal_count = self.cooking_timing_list.len();
+            for (count, &(week, i)) in self.cooking_timing_list.iter().enumerate() {
+                let base_pot = if week == 6.0 { sim.pot_size * 2.0 } else { sim.pot_size };
+                let mut pot_size = sim.event_bonus.pot.apply(
+                    base_pot,
+                    cooking_power_up_effect_list.get(count).copied().unwrap_or(f64::NAN),
+                    sim.camp_ticket,
+                );
+                if count == 0 && self.initial_pot_up != 0.0 {
+                    pot_size += self.initial_pot_up;
+                }
+                let mut best = None;
+                for (ci, c) in self.target_cooking_list.iter().enumerate() {
+                    let cooking = c.cooking();
+                    if cooking.food_num <= pot_size && cooking.food_list.iter().all(|cf| self.food_num[cf.food] >= cf.num) {
+                        for cf in &cooking.food_list {
+                            self.food_num[cf.food] -= cf.num;
+                            self.use_food_num[cf.food] += cf.num;
+                        }
+                        best = Some((ci, pot_size, week == 6.0, (week * 3.0) as usize + i));
+                        break;
+                    }
+                }
+                selected[count] = best;
+            }
+
+            let key = js::num_key(total_cooking_chance_effect);
+            let chance = self.cooking_chance_cache.entry(key).or_insert_with(|| {
+                if ts.until_sunday {
+                    cooking::get_chance_effect_for_meals(total_cooking_chance_effect, &self.is_sunday_list, self.initial_change)
+                } else {
+                    cooking::get_chance_week_effect(total_cooking_chance_effect, ts.day, self.initial_change)
+                }
+            });
+
+            self.remain.clear();
+            for &(f, e) in &self.foods_by_energy {
+                self.remain.push((f, self.food_num[f], e));
+            }
+            let mut remain_pos = 0usize;
+            for (meal_idx, s) in selected[..meal_count].iter().enumerate() {
+                let Some((ci, pot_size, sunday, index)) = *s else {
+                    return Err("料理が見つかりません".into());
+                };
+                let c = &self.target_cooking_list[ci];
+                let cooking = c.cooking();
+                let mut pot_remain = pot_size - cooking.food_num;
+                let prob_idx = if ts.until_sunday {
+                    meal_idx
+                } else if ts.day.is_none() {
+                    index
+                } else {
+                    index % 3
+                };
+                if self.multi_day {
+                    let mut add_food_power = 0.0;
+                    if sim.remain_food_mode == 0.0 {
+                        while pot_remain > 0.0 && remain_pos < self.remain.len() {
+                            let r = &mut self.remain[remain_pos];
+                            let num = js::min(pot_remain, r.1);
+                            pot_remain -= num;
+                            r.1 -= num;
+                            add_food_power += r.2 * if Some(r.0) == self.event_food_idx { 1.5 } else { 1.0 } * num;
+                            if r.1 <= 0.0 {
+                                remain_pos += 1;
+                            }
+                        }
+                    }
+                    let sp = chance.success_probability_list.get(prob_idx).copied().unwrap_or(f64::NAN) * if sunday { 2.0 } else { 1.0 } + 1.0;
+                    let e = (c.fix_energy + add_food_power) * sp * sim.cooking_weight;
+                    self.cooking_results.push(CookingResult { cooking: c.index, fix_energy: c.fix_energy, energy: e, success_power: sp, add_energy: add_food_power, pot_size });
+                    energy += e;
+                } else {
+                    let sp = chance.success_probability_list.get(prob_idx).copied().unwrap_or(f64::NAN) * if sunday { 2.0 } else { 1.0 } + 1.0;
+                    let e = c.fix_energy * sp * sim.cooking_weight;
+                    self.cooking_results.push(CookingResult { cooking: c.index, fix_energy: c.fix_energy, energy: e, success_power: sp, add_energy: 0.0, pot_size });
+                    energy += e;
+                }
+            }
+            if sim.remain_food_mode == 1.0 {
+                remain_food_energy = self.remain[remain_pos..]
+                    .iter()
+                    .fold(0.0, |s, &(f, _, _)| s + self.food_energy_map[f].unwrap_or(0.0) * self.add_food_num[f] * sim.remain_food_rate);
+                energy += remain_food_energy;
+            }
+        }
+
+        let raw_energy = energy;
+        energy *= (100.0 + sim.field_bonus()) / 100.0;
+        if energy.is_nan() {
+            return Err("計算ロジックに誤りが見つかりました".into());
+        }
+
+        let research_shard_rate = sim.event_bonus.research.shard;
+        let research_shard_per_energy = config.research_shard_rate();
+        let rrm = sim.research_rank_max;
+        let (base_energy_shard, energy_shard, research_exp, today_shard, today_research_exp);
+        if let Some(day) = ts.day {
+            if self.multi_day {
+                let avg_days = (self.day_length + 1.0) / 2.0;
+                base_energy_shard = energy * avg_days * research_shard_per_energy;
+                energy_shard = base_energy_shard * research_shard_rate;
+                research_exp = if rrm { base_energy_shard * 0.5 } else { 0.0 };
+                let before = ts.before_energy.unwrap_or(0.0);
+                let base_today_shard = (before * self.day_length.ceil() + energy * avg_days) * research_shard_per_energy;
+                today_shard = base_today_shard * research_shard_rate;
+                today_research_exp = if rrm { base_today_shard * 0.5 } else { 0.0 };
+            } else {
+                let shard_energy = energy * (7.0 - day);
+                base_energy_shard = shard_energy * research_shard_per_energy;
+                energy_shard = base_energy_shard * research_shard_rate;
+                research_exp = if rrm { base_energy_shard * 0.5 } else { 0.0 };
+                let before = ts.before_energy.unwrap_or(0.0);
+                let base_today_shard = (before + energy) * research_shard_per_energy;
+                today_shard = base_today_shard * research_shard_rate;
+                today_research_exp = if rrm { base_today_shard * 0.5 } else { 0.0 };
+            }
+        } else {
+            base_energy_shard = energy * 4.0 * research_shard_per_energy;
+            energy_shard = base_energy_shard * research_shard_rate;
+            today_shard = energy_shard;
+            research_exp = if rrm { base_energy_shard * 0.5 } else { 0.0 };
+            today_research_exp = research_exp;
+        }
+        let bonus_shard = today_shard * shard_bonus_count * 0.06 + today_research_exp * research_count * 0.09;
+        let event_shard = energy_shard - base_energy_shard;
+        let shard_rate = if base_energy_shard + research_exp > 0.0 {
+            (event_shard + bonus_shard + skill_shard) / (base_energy_shard + research_exp)
+        } else {
+            0.0
+        };
+        let score = energy * (shard_rate * sim.shard_weight / 100.0 + 1.0);
+
+        let rank_value = if self.sort_by_energy { energy } else { score };
+        if border_score >= rank_value {
+            return Ok(None);
+        }
+
+        let mut list: Vec<TeamMember> = members
+            .iter()
+            .map(|&i| {
+                let mut p = self.pool[i].clone();
+                p.self_heal_list.clear();
+                p.other_heal_list.clear();
+                p.sanitize_non_finite();
+                if self.day_length != 1.0 {
+                    for x in &mut p.food_count {
+                        *x *= self.day_length;
+                    }
+                }
+                let shard_bonus = p.shard
+                    + if p.has_sub_skill(SubSkillKind::ShardBonus) { today_shard * 0.06 } else { 0.0 }
+                    + if p.has_sub_skill(SubSkillKind::ResearchExpBonus) { today_research_exp * 0.09 } else { 0.0 };
+                TeamMember::Pokemon { pokemon: Box::new(p), shard_bonus }
+            })
+            .collect();
+        if let Some(nc) = &self.night_cap {
+            let mut nc = nc.clone();
+            if self.day_length != 1.0 {
+                for x in &mut nc.food_count {
+                    *x *= self.day_length;
+                }
+            }
+            list.push(TeamMember::NightCapPikachu(nc));
+        }
+
+        Ok(Some(TeamResult {
+            before_energy: ts.before_energy,
+            energy,
+            raw_energy,
+            energy_shard,
+            research_exp,
+            bonus_shard,
+            skill_shard,
+            today_shard,
+            today_research_exp,
+            score,
+            shard_bonus_count,
+            research_exp_bonus_count: research_count,
+            pokemon_list: list,
+            use_food_num: self.use_food_num.clone(),
+            add_food_num: self.add_food_num.clone(),
+            default_food_num: self.default_food_num.clone(),
+            food_num: self.food_num.clone(),
+            cooking_power_up_effect_list: {
+                let mut v = cooking_power_up_effect_list.to_vec();
+                if self.initial_pot_up != 0.0 {
+                    v[0] += self.initial_pot_up;
+                }
+                v
+            },
+            remain_food_energy,
+            cooking_list: self.cooking_results.clone(),
+        }))
+    }
+}
+
 /// 本家 team-simulator の 'simulate'(Worker 1つ分)
 pub fn simulate_team(input: &TeamInput, progress: &(dyn Fn(usize) + Sync)) -> Result<Vec<TeamResult>, String> {
-    let m = master();
-    let config = input.config;
-    let sim = &config.simulation;
-    let ts = &config.team_simulation;
-    let sort_by_energy = ts.sort_by_energy;
-    let food_len = m.foods.len();
+    let sort_by_energy = input.config.team_simulation.sort_by_energy;
     let mut best_result: Vec<TeamResult> = Vec::new();
     let mut border_score = -1.0_f64;
 
-    // プール: 固定 + 対象
-    let mut pool: Vec<SimPokemon> = input.fixed_pokemon_list.iter().chain(input.target_pokemon_list).cloned().collect();
+    let pool: Vec<SimPokemon> = input.fixed_pokemon_list.iter().chain(input.target_pokemon_list).cloned().collect();
     let target_offset = input.fixed_pokemon_list.len();
+    let fixed_combination_list = build_fixed_combinations(input.fixed_pokemon_list);
+    let target_scores: Vec<f64> = input.target_pokemon_list.iter().map(|p| p.score).collect();
 
-    // 固定ポケモンをボックス番号ごとにまとめる(同じ個体の別候補)
+    let mut env = TeamEvalEnv::new(input.config, pool, input.box_pokemon_list);
+    let mut count = 0usize;
+
+    for fixed in &fixed_combination_list {
+        let fixed_about: f64 = fixed.iter().fold(0.0, |a, &i| a + env.pool[i].score);
+        let mut members: Vec<usize> = Vec::with_capacity(5);
+        let mut err: Option<String> = None;
+
+        for_each_combination(input.pickup, input.target_num, &input.top_list, &target_scores, |combination, about| {
+            if err.is_some() {
+                return;
+            }
+            if !sort_by_energy && !env.has_initial_buff && (about + fixed_about) * env.day_length < border_score {
+                count += 1;
+                if count.is_multiple_of(1000) {
+                    progress(1000);
+                }
+                return;
+            }
+            members.clear();
+            members.extend_from_slice(fixed);
+            members.extend(combination.iter().map(|&i| i + target_offset));
+            match env.evaluate_members(&members, border_score) {
+                Ok(Some(res)) => {
+                    insert_top_k(&mut best_result, res, 10, sort_by_energy);
+                    if best_result.len() >= 10 {
+                        let last = &best_result[best_result.len() - 1];
+                        border_score = if sort_by_energy { last.energy } else { last.score };
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => err = Some(e),
+            }
+            count += 1;
+            if count.is_multiple_of(1000) {
+                progress(1000);
+            }
+        });
+        if let Some(e) = err {
+            return Err(e);
+        }
+    }
+    progress(count % 1000);
+    Ok(best_result)
+}
+
+fn build_fixed_combinations(fixed_pokemon_list: &[SimPokemon]) -> Vec<Vec<usize>> {
     let mut box_no_map: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (i, p) in input.fixed_pokemon_list.iter().enumerate() {
+    for (i, p) in fixed_pokemon_list.iter().enumerate() {
         box_no_map.entry(p.box_index().unwrap_or(usize::MAX)).or_default().push(i);
     }
     let mut fixed_combination_list: Vec<Vec<usize>> = vec![vec![]];
@@ -182,605 +851,17 @@ pub fn simulate_team(input: &TeamInput, progress: &(dyn Fn(usize) + Sync)) -> Re
         }
         fixed_combination_list = next;
     }
+    fixed_combination_list
+}
 
-    let free_candy = config.candy.free_candy();
-
-    let night_cap = if ts.night_cap_pikachu > 0.0 {
-        let mut p = NightCapPikachu::get(ts.night_cap_pikachu);
-        let berry_list: Option<Vec<String>> = if sim.field == "ワカクサ本島" {
-            Some(sim.berry_list.clone())
-        } else {
-            m.field(&sim.field).and_then(|f| f.berry_list.clone())
-        };
-        if berry_list.is_some_and(|l| l.iter().any(|x| x == "ウブ")) {
-            p.b_ep_d *= 2.0;
-        }
-        Some(p)
+fn insert_top_k(list: &mut Vec<TeamResult>, item: TeamResult, keep_n: usize, sort_by_energy: bool) {
+    list.push(item);
+    if sort_by_energy {
+        list.sort_by(|a, b| js::cmp_num(b.energy, a.energy).then_with(|| js::cmp_num(b.score, a.score)));
     } else {
-        None
-    };
-
-    let mut cooking_chance_cache: HashMap<u64, ChanceWeekEffect> = HashMap::new();
-
-    // 料理を良い順にソート
-    let cooking_list = cooking::evaluate_lv_list(Some(sim));
-    let sort_desc = |mut l: Vec<EvaluatedCooking>| {
-        l.sort_by(|a, b| js::cmp_num(b.fix_add_energy, a.fix_add_energy));
-        l
-    };
-    let target_cooking_list: Vec<EvaluatedCooking> = match sim.cooking_type() {
-        Some(t) => sort_desc(
-            cooking_list.iter().filter(|c| c.cooking().cooking_type == t && (c.enable || c.cooking().food_num == 0.0)).cloned().collect(),
-        ),
-        None => {
-            if sim.cooking_type.as_deref().is_some_and(|x| !x.is_empty()) {
-                // 本家では未知のカテゴリ名は undefined になり、料理なしとして扱われる
-                Vec::new()
-            } else {
-                sort_desc(
-                    cooking_list
-                        .iter()
-                        .filter(|c| sim.enable_cooking.get(&c.cooking().name).copied().unwrap_or(false) || c.cooking().food_num == 0.0)
-                        .cloned()
-                        .collect(),
-                )
-            }
-        }
-    };
-
-    let mut cooking_timing_list: Vec<(f64, usize)> = Vec::new();
-    match ts.day {
-        Some(day) if ts.until_sunday => {
-            let total_slots = ((7.0 - day).max(1.0) * 3.0) as usize;
-            let num = ts.cooking_num.max(0.0).ceil() as usize;
-            let offset = total_slots.saturating_sub(num);
-            for k in 0..num {
-                let slot = offset + k;
-                cooking_timing_list.push(((day + (slot / 3) as f64) % 7.0, slot % 3));
-            }
-        }
-        Some(day) => {
-            let mut i = 0.0;
-            while i < ts.cooking_num {
-                cooking_timing_list.push(((day + (i / 3.0).floor()) % 7.0, (i % 3.0) as usize));
-                i += 1.0;
-            }
-        }
-        None => {
-            for i in 0..21 {
-                cooking_timing_list.push(((i / 3) as f64, i % 3));
-            }
-        }
+        list.sort_by(|a, b| js::cmp_num(b.score, a.score));
     }
-    let is_sunday_list: Vec<bool> = cooking_timing_list.iter().map(|&(w, _)| w == 6.0).collect();
-
-    let mut food_common_rate = match ts.day {
-        None => ((2.0 * 0.1 + 0.9) * 6.0 + (3.0 * 0.3 + 0.7)) / 7.0,
-        Some(6.0) => 1.3,
-        Some(_) => 1.1,
-    };
-    let initial_change = ts.initial_cooking_change.unwrap_or(0.0);
-    let initial_pot_up = ts.initial_cooking_power_up.filter(|v| *v != 0.0 && !v.is_nan()).unwrap_or(0.0);
-    let has_initial_buff = (initial_change != 0.0 && !initial_change.is_nan()) || initial_pot_up != 0.0;
-    if initial_change != 0.0 && !initial_change.is_nan() {
-        food_common_rate = 0.0;
-        let length = if ts.day.is_some() { 3 } else { 21 };
-        let capped_initial = js::min(initial_change.max(0.0), 0.7);
-        let mut no_success = 1.0;
-        for i in 0..length {
-            let sunday = i >= 18 || ts.day == Some(6.0);
-            let base = if sunday { 0.3 } else { 0.1 };
-            let success = js::min(base + capped_initial * no_success, 1.0);
-            no_success *= 1.0 - success;
-            food_common_rate += 1.0 + success * if sunday { 2.0 } else { 1.0 };
-        }
-        food_common_rate /= length as f64;
-    }
-    food_common_rate *= sim.cooking_weight;
-    let mut food_energy_map: Vec<Option<f64>> = vec![None; food_len];
-    for c in &cooking_list {
-        let cooking = c.cooking();
-        for cf in &cooking.food_list {
-            let v = m.foods[cf.food].energy * cooking.rate * c.recipe_lv_bonus * c.event_food_rate * food_common_rate;
-            let cur = food_energy_map[cf.food].unwrap_or(0.0);
-            food_energy_map[cf.food] = Some(js::max(if cur == 0.0 || cur.is_nan() { 0.0 } else { cur }, v));
-        }
-    }
-    let event_food_idx = sim.event_bonus.food.as_deref().and_then(|n| m.food_index(n));
-
-    let mut simulator = PokemonSimulator::new(config.clone(), Mode::Team);
-    let mut help_rate = HelpRate::new(config, None);
-
-    let multi_day = ts.day.is_none() || (ts.until_sunday && ts.day_length.is_some_and(|d| d > 1.0));
-    let day_length = if ts.day.is_none() {
-        7.0
-    } else if ts.until_sunday {
-        ts.day_length.unwrap_or(1.0).max(1.0)
-    } else {
-        1.0
-    };
-    let mut default_food_num = vec![0.0; food_len];
-    for (name, &v) in &config.food_default_num {
-        if let Some(i) = m.food_index(name) {
-            default_food_num[i] = v;
-        }
-    }
-    let required_type_num: Vec<(String, f64)> = ts.require.type_num.iter().filter(|(_, n)| **n > 0.0).map(|(t, n)| (t.clone(), *n)).collect();
-    let target_scores: Vec<f64> = input.target_pokemon_list.iter().map(|p| p.score).collect();
-    let metronome_len = m.metronome_target.len() as f64;
-    let req = &ts.require;
-    let req_berry = req.specialty_num.get("きのみ").copied().unwrap_or(0.0);
-    let req_food = req.specialty_num.get("食材").copied().unwrap_or(0.0);
-    let req_skill = req.specialty_num.get("スキル").copied().unwrap_or(0.0);
-    let pool_candy_limit: Vec<f64> = pool
-        .iter()
-        .map(|p| config.candy.bag.get(&p.base().candy_name).copied().unwrap_or(0.0) + free_candy * 5.0)
-        .collect();
-    let mut foods_by_energy: Vec<(usize, f64)> = (0..food_len).map(|f| (f, m.foods[f].energy)).collect();
-    foods_by_energy.sort_by(|a, b| js::cmp_num(b.1, a.1));
-
-    // ホットループ内で使い回す作業用バッファ
-    let mut add_food_num = vec![0.0; food_len];
-    let mut food_num = vec![0.0; food_len];
-    let mut use_food_num = vec![0.0; food_len];
-    let mut cooking_results: Vec<CookingResult> = Vec::with_capacity(21);
-    let mut selected: Vec<Option<(&EvaluatedCooking, f64, f64, bool, usize)>> = Vec::with_capacity(21);
-    let mut remain: Vec<(usize, f64, f64)> = Vec::with_capacity(food_len);
-    let mut count = 0usize;
-
-    for fixed in &fixed_combination_list {
-        let fixed_about: f64 = fixed.iter().fold(0.0, |a, &i| a + pool[i].score);
-        let mut members: Vec<usize> = Vec::with_capacity(5);
-
-        let mut body = |combination: &[usize], about_score: f64, pool: &mut Vec<SimPokemon>| -> Result<(), String> {
-            // 初期バフ(1食目の鍋拡張・料理チャンス)があると単体概算スコア合計より実スコアが大きく跳ねるため、
-            // 枝刈りで料理シナジーの高いチームを取りこぼさないよう無効化する。
-            // 最終エナジー順のときも単体スコア合計がエナジーの上界にならないため無効化する。
-            if !sort_by_energy && !has_initial_buff && (about_score + fixed_about) * day_length < border_score {
-                return Ok(());
-            }
-            members.clear();
-            members.extend_from_slice(fixed);
-            members.extend(combination.iter().map(|&i| i + target_offset));
-            let mlen = members.len();
-
-            let mut help_bonus_count = 0.0;
-            let mut genki_bonus_count = 0.0;
-            let mut shard_bonus_count = 0.0;
-            let mut suimin_count = 0.0;
-            let mut research_count = 0.0;
-            let mut legend_num = 0;
-            let mut use_total_shard = 0.0;
-            let mut use_candies: [(&str, f64); 5] = [("", 0.0); 5];
-            let mut use_candies_len = 0usize;
-            let mut no_dup: [Option<usize>; 5] = [None; 5];
-            let mut no_dup_len = 0usize;
-            let (mut sp_berry, mut sp_food, mut sp_skill) = (0.0, 0.0, 0.0);
-
-            for &i in members.iter() {
-                let p = &pool[i];
-                let base = p.base();
-                // 通常といつ育モードは同じPTに入らない
-                let bidx = p.box_index();
-                if no_dup[..no_dup_len].contains(&bidx) {
-                    return Ok(());
-                }
-                no_dup[no_dup_len] = bidx;
-                no_dup_len += 1;
-
-                help_bonus_count += p.has_sub_skill(SubSkillKind::HelpBonus) as i32 as f64;
-                genki_bonus_count += p.has_sub_skill(SubSkillKind::GenkiBonus) as i32 as f64;
-                shard_bonus_count += p.has_sub_skill(SubSkillKind::ShardBonus) as i32 as f64;
-                suimin_count += p.has_sub_skill(SubSkillKind::SleepExpBonus) as i32 as f64;
-                legend_num += base.legend as i32;
-                use_total_shard += p.use_shard;
-                if p.use_candy > 0.0 {
-                    let cname = base.candy_name.as_str();
-                    let used = if let Some(entry) = use_candies[..use_candies_len].iter_mut().find(|(n, _)| *n == cname) {
-                        entry.1 += p.use_candy;
-                        entry.1
-                    } else {
-                        use_candies[use_candies_len] = (cname, p.use_candy);
-                        use_candies_len += 1;
-                        p.use_candy
-                    };
-                    if used > pool_candy_limit[i] {
-                        return Ok(());
-                    }
-                }
-                match base.specialty {
-                    Specialty::Berry => sp_berry += 1.0,
-                    Specialty::Food => sp_food += 1.0,
-                    Specialty::Skill => sp_skill += 1.0,
-                    Specialty::All => {}
-                }
-                if sim.research_rank_max && p.has_sub_skill(SubSkillKind::ResearchExpBonus) {
-                    research_count += 1.0;
-                }
-            }
-
-            if suimin_count < req.suimin_exp || sp_berry < req_berry || sp_food < req_food || sp_skill < req_skill {
-                return Ok(());
-            }
-            if req.healer && !members.iter().any(|&i| is_team_healer(&pool[i])) {
-                return Ok(());
-            }
-            for (t, n) in &required_type_num {
-                let cnt = members.iter().filter(|&&i| pool[i].base().type_name == *t).count() as f64;
-                if cnt < *n {
-                    return Ok(());
-                }
-            }
-            // 伝説は2匹以上入れられない(ラティアスとラティオスの組み合わせは可)
-            if legend_num >= 2 {
-                let has = |n: &str| members.iter().any(|&i| pool[i].base().name == n);
-                if !(legend_num == 2 && has("ラティアス") && has("ラティオス")) {
-                    return Ok(());
-                }
-            }
-            if sim.fix
-                && sim.fix_resource_mode != 0.0
-                && let Some(shard) = config.candy.shard.filter(|x| *x != 0.0)
-                && use_total_shard > shard
-            {
-                return Ok(());
-            }
-            // 同タイプで異なるポケモン名の数(おてつだいブースト用)
-            let mut help_boost_counts = [0.0_f64; 5];
-            for (k, &i) in members.iter().enumerate() {
-                let ty = pool[i].base().type_name.as_str();
-                let mut names: [&str; 5] = [""; 5];
-                let mut nlen = 0usize;
-                for &j in &members {
-                    let b = pool[j].base();
-                    if b.type_name == ty && !names[..nlen].contains(&b.name.as_str()) {
-                        names[nlen] = b.name.as_str();
-                        nlen += 1;
-                    }
-                }
-                help_boost_counts[k] = nlen as f64;
-            }
-
-            // 個々の評価
-            for &i in members.iter() {
-                let mut p = std::mem::take(&mut pool[i]);
-                let ctx = TeamCtx { pool: pool.as_slice(), members: &members, self_idx: i };
-                simulator.calc_status(&mut p, help_bonus_count, genki_bonus_count, Some(&ctx));
-                pool[i] = p;
-            }
-            help_rate.calc_team_heal(pool, &members, None);
-
-            // ほっぺすりすりによる追加発動
-            let mut base_spd = [0.0_f64; 5];
-            let mut togedemaru = [0usize; 5];
-            let mut togedemaru_len = 0usize;
-            for (k, &i) in members.iter().enumerate() {
-                base_spd[k] = simulator.calc_skill_per_day(&pool[i]);
-                if pool[i].skill().kind == SkillKind::Hoppesurisuri {
-                    togedemaru[togedemaru_len] = k;
-                    togedemaru_len += 1;
-                }
-            }
-            let mut total_spd = base_spd;
-            if togedemaru_len > 0 {
-                for _ in 0..10 {
-                    let mut next = base_spd;
-                    for &e in &togedemaru[..togedemaru_len] {
-                        let executor_spd = total_spd[e];
-                        let select_rate = 1.0 / (mlen as f64 - 1.0);
-                        let power = pool[members[e]].fixed_skill_lv + 1.0;
-                        for t in 0..mlen {
-                            if e == t {
-                                continue;
-                            }
-                            let reactivate = 1.0 - (1.0 - pool[members[t]].skill_rate).powf(power);
-                            next[t] += executor_spd * select_rate * reactivate;
-                        }
-                    }
-                    let diff = js::max_of((0..mlen).map(|k| (next[k] - total_spd[k]).abs()));
-                    total_spd = next;
-                    if diff < 1e-6 {
-                        break;
-                    }
-                }
-            }
-
-            let mut energy = 0.0;
-            let mut skill_shard = 0.0;
-            add_food_num.fill(0.0);
-            let mut cooking_power_up_effect_list = [0.0_f64; 21];
-            let mut total_cooking_chance_effect = 0.0;
-            for (k, &i) in members.iter().enumerate() {
-                let mut p = std::mem::take(&mut pool[i]);
-                let ctx = TeamCtx { pool: pool.as_slice(), members: &members, self_idx: i };
-                let opt = HelpOption {
-                    team: Some(ctx),
-                    box_pokemon_list: input.box_pokemon_list,
-                    help_boost_count: Some(help_boost_counts[k]),
-                    additional_skill_per_day: total_spd[k] - base_spd[k],
-                    ..Default::default()
-                };
-                let r = simulator.calc_help(&mut p, &opt);
-                pool[i] = p;
-                r?;
-                let p = &mut pool[i];
-
-                if p.day_help_rate * 100.0 < ts.require.day_help_rate || p.night_help_rate * 100.0 < ts.require.night_help_rate {
-                    return Ok(());
-                }
-                energy += p.b_ep_d;
-                energy += p.skill_energy_per_day;
-                skill_shard += p.shard;
-                for f in 0..food_len {
-                    add_food_num[f] += p.food_count[f];
-                }
-                p.shard *= day_length;
-                p.skill_per_day *= day_length;
-
-                // 料理パワーアップを発動回数に応じて振り分ける
-                let skill_num = (p.skill_per_day / if p.skill().kind == SkillKind::Metronome { metronome_len } else { 1.0 }).floor();
-                let mut j = 0.0;
-                while j < skill_num {
-                    let slot = if ts.until_sunday && !cooking_timing_list.is_empty() {
-                        (j / skill_num * cooking_timing_list.len() as f64).floor() as usize
-                    } else {
-                        (j / skill_num * 3.0 * day_length).floor() as usize
-                    };
-                    if let Some(s) = cooking_power_up_effect_list.get_mut(slot) {
-                        *s += p.cooking_power_up_effect;
-                    }
-                    j += 1.0;
-                }
-                total_cooking_chance_effect += p.cooking_chance_effect;
-            }
-            if let Some(nc) = &night_cap {
-                for f in 0..food_len {
-                    add_food_num[f] += nc.food_count[f];
-                }
-            }
-
-            if day_length != 1.0 {
-                energy *= day_length;
-                skill_shard *= day_length;
-                total_cooking_chance_effect *= day_length;
-                for x in &mut add_food_num {
-                    *x *= day_length;
-                }
-            }
-            for f in 0..food_len {
-                food_num[f] = default_food_num[f] + add_food_num[f];
-            }
-            use_food_num.fill(0.0);
-
-            // 料理
-            cooking_results.clear();
-            let mut remain_food_energy = 0.0;
-            if sim.cooking_weight > 0.0 {
-                selected.clear();
-                for (count, &(week, i)) in cooking_timing_list.iter().enumerate() {
-                    let base_pot = if week == 6.0 { sim.pot_size * 2.0 } else { sim.pot_size };
-                    let mut pot_size = sim.event_bonus.pot.apply(
-                        base_pot,
-                        cooking_power_up_effect_list.get(count).copied().unwrap_or(f64::NAN),
-                        sim.camp_ticket,
-                    );
-                    if count == 0 && initial_pot_up != 0.0 {
-                        // 日曜仕込み等の初期鍋拡張は、いいキャンプチケット(1.5倍)の対象外として加算する
-                        pot_size += initial_pot_up;
-                    }
-                    let mut best = None;
-                    for c in &target_cooking_list {
-                        let cooking = c.cooking();
-                        if cooking.food_num <= pot_size && cooking.food_list.iter().all(|cf| food_num[cf.food] >= cf.num) {
-                            for cf in &cooking.food_list {
-                                food_num[cf.food] -= cf.num;
-                                use_food_num[cf.food] += cf.num;
-                            }
-                            best = Some((c, week, pot_size, week == 6.0, (week * 3.0) as usize + i));
-                            break;
-                        }
-                    }
-                    selected.push(best);
-                }
-
-                let key = js::num_key(total_cooking_chance_effect);
-                let chance = cooking_chance_cache.entry(key).or_insert_with(|| {
-                    if ts.until_sunday {
-                        cooking::get_chance_effect_for_meals(total_cooking_chance_effect, &is_sunday_list, initial_change)
-                    } else {
-                        cooking::get_chance_week_effect(total_cooking_chance_effect, ts.day, initial_change)
-                    }
-                });
-
-                // 余った食材(エナジーの高い順: 事前ソート済みの順で詰めるだけ)
-                remain.clear();
-                for &(f, e) in &foods_by_energy {
-                    remain.push((f, food_num[f], e));
-                }
-                let mut remain_pos = 0usize;
-                for (meal_idx, s) in selected.iter().enumerate() {
-                    let Some((c, _week, pot_size, sunday, index)) = *s else {
-                        return Err("料理が見つかりません".into());
-                    };
-                    let cooking = c.cooking();
-                    let mut pot_remain = pot_size - cooking.food_num;
-                    let prob_idx = if ts.until_sunday {
-                        meal_idx
-                    } else if ts.day.is_none() {
-                        index
-                    } else {
-                        index % 3
-                    };
-                    if multi_day {
-                        let mut add_food_power = 0.0;
-                        if sim.remain_food_mode == 0.0 {
-                            while pot_remain > 0.0 && remain_pos < remain.len() {
-                                let r = &mut remain[remain_pos];
-                                let num = js::min(pot_remain, r.1);
-                                pot_remain -= num;
-                                r.1 -= num;
-                                add_food_power += r.2 * if Some(r.0) == event_food_idx { 1.5 } else { 1.0 } * num;
-                                if r.1 <= 0.0 {
-                                    remain_pos += 1;
-                                }
-                            }
-                        }
-                        let sp = chance.success_probability_list.get(prob_idx).copied().unwrap_or(f64::NAN) * if sunday { 2.0 } else { 1.0 } + 1.0;
-                        let e = (c.fix_energy + add_food_power) * sp * sim.cooking_weight;
-                        cooking_results.push(CookingResult { cooking: c.index, fix_energy: c.fix_energy, energy: e, success_power: sp, add_energy: add_food_power, pot_size });
-                        energy += e;
-                    } else {
-                        let sp = chance.success_probability_list.get(prob_idx).copied().unwrap_or(f64::NAN) * if sunday { 2.0 } else { 1.0 } + 1.0;
-                        let e = c.fix_energy * sp * sim.cooking_weight;
-                        cooking_results.push(CookingResult { cooking: c.index, fix_energy: c.fix_energy, energy: e, success_power: sp, add_energy: 0.0, pot_size });
-                        energy += e;
-                    }
-                }
-                if sim.remain_food_mode == 1.0 {
-                    remain_food_energy = remain[remain_pos..]
-                        .iter()
-                        .fold(0.0, |s, &(f, _, _)| s + food_energy_map[f].unwrap_or(0.0) * add_food_num[f] * sim.remain_food_rate);
-                    energy += remain_food_energy;
-                }
-            }
-
-            // フィールドボーナス
-            let raw_energy = energy;
-            energy *= (100.0 + sim.field_bonus()) / 100.0;
-            if energy.is_nan() {
-                return Err("計算ロジックに誤りが見つかりました".into());
-            }
-
-            let research_shard_rate = sim.event_bonus.research.shard;
-            let research_shard_per_energy = config.research_shard_rate();
-            let rrm = sim.research_rank_max;
-            let (base_energy_shard, energy_shard, research_exp, today_shard, today_research_exp);
-            if let Some(day) = ts.day {
-                if multi_day {
-                    let avg_days = (day_length + 1.0) / 2.0;
-                    base_energy_shard = energy * avg_days * research_shard_per_energy;
-                    energy_shard = base_energy_shard * research_shard_rate;
-                    research_exp = if rrm { base_energy_shard * 0.5 } else { 0.0 };
-                    let before = ts.before_energy.unwrap_or(0.0);
-                    let base_today_shard = (before * day_length.ceil() + energy * avg_days) * research_shard_per_energy;
-                    today_shard = base_today_shard * research_shard_rate;
-                    today_research_exp = if rrm { base_today_shard * 0.5 } else { 0.0 };
-                } else {
-                    let shard_energy = energy * (7.0 - day);
-                    base_energy_shard = shard_energy * research_shard_per_energy;
-                    energy_shard = base_energy_shard * research_shard_rate;
-                    research_exp = if rrm { base_energy_shard * 0.5 } else { 0.0 };
-                    let before = ts.before_energy.unwrap_or(0.0);
-                    let base_today_shard = (before + energy) * research_shard_per_energy;
-                    today_shard = base_today_shard * research_shard_rate;
-                    today_research_exp = if rrm { base_today_shard * 0.5 } else { 0.0 };
-                }
-            } else {
-                base_energy_shard = energy * 4.0 * research_shard_per_energy;
-                energy_shard = base_energy_shard * research_shard_rate;
-                today_shard = energy_shard;
-                research_exp = if rrm { base_energy_shard * 0.5 } else { 0.0 };
-                today_research_exp = research_exp;
-            }
-            let bonus_shard = today_shard * shard_bonus_count * 0.06 + today_research_exp * research_count * 0.09;
-            let event_shard = energy_shard - base_energy_shard;
-            let shard_rate = if base_energy_shard + research_exp > 0.0 {
-                (event_shard + bonus_shard + skill_shard) / (base_energy_shard + research_exp)
-            } else {
-                0.0
-            };
-            let score = energy * (shard_rate * sim.shard_weight / 100.0 + 1.0);
-
-            let rank_value = if sort_by_energy { energy } else { score };
-            if border_score < rank_value {
-                let mut list: Vec<TeamMember> = members
-                    .iter()
-                    .map(|&i| {
-                        let mut p = pool[i].clone();
-                        p.self_heal_list.clear();
-                        p.other_heal_list.clear();
-                        p.sanitize_non_finite();
-                        if day_length != 1.0 {
-                            for x in &mut p.food_count {
-                                *x *= day_length;
-                            }
-                        }
-                        let shard_bonus = p.shard
-                            + if p.has_sub_skill(SubSkillKind::ShardBonus) { today_shard * 0.06 } else { 0.0 }
-                            + if p.has_sub_skill(SubSkillKind::ResearchExpBonus) { today_research_exp * 0.09 } else { 0.0 };
-                        TeamMember::Pokemon { pokemon: Box::new(p), shard_bonus }
-                    })
-                    .collect();
-                if let Some(nc) = &night_cap {
-                    let mut nc = nc.clone();
-                    if day_length != 1.0 {
-                        for x in &mut nc.food_count {
-                            *x *= day_length;
-                        }
-                    }
-                    list.push(TeamMember::NightCapPikachu(nc));
-                }
-                best_result.push(TeamResult {
-                    before_energy: ts.before_energy,
-                    energy,
-                    raw_energy,
-                    energy_shard,
-                    research_exp,
-                    bonus_shard,
-                    skill_shard,
-                    today_shard,
-                    today_research_exp,
-                    score,
-                    shard_bonus_count,
-                    research_exp_bonus_count: research_count,
-                    pokemon_list: list,
-                    use_food_num: use_food_num.clone(),
-                    add_food_num: add_food_num.clone(),
-                    default_food_num: default_food_num.clone(),
-                    food_num: food_num.clone(),
-                    cooking_power_up_effect_list: {
-                        let mut v = cooking_power_up_effect_list.to_vec();
-                        if initial_pot_up != 0.0 {
-                            v[0] += initial_pot_up;
-                        }
-                        v
-                    },
-                    remain_food_energy,
-                    cooking_list: cooking_results.clone(),
-                });
-                if sort_by_energy {
-                    best_result.sort_by(|a, b| js::cmp_num(b.energy, a.energy).then_with(|| js::cmp_num(b.score, a.score)));
-                } else {
-                    best_result.sort_by(|a, b| js::cmp_num(b.score, a.score));
-                }
-                best_result.truncate(10);
-                if best_result.len() >= 10 {
-                    let last = &best_result[best_result.len() - 1];
-                    border_score = if sort_by_energy { last.energy } else { last.score };
-                }
-            }
-            Ok(())
-        };
-
-        let mut err: Option<String> = None;
-        for_each_combination(input.pickup, input.target_num, &input.top_list, &target_scores, |combination, about| {
-            if err.is_some() {
-                return;
-            }
-            if let Err(e) = body(combination, about, &mut pool) {
-                err = Some(e);
-            }
-            count += 1;
-            if count.is_multiple_of(1000) {
-                progress(1000);
-            }
-        });
-        if let Some(e) = err {
-            return Err(e);
-        }
-    }
-    progress(count % 1000);
-    Ok(best_result)
+    list.truncate(keep_n);
 }
 
 /// 画面から指定するチームシミュレーションの条件(本家 simulation.vue)
@@ -951,14 +1032,726 @@ fn same_variant(a: &SimPokemon, b: &SimPokemon) -> bool {
         && a.sleep_time == b.sleep_time
 }
 
-/// 本家 simulation.vue の `simulation()`
-pub fn run_team_simulation(
-    base_config: &Config,
+/// 育成前候補 `cur` が、同一個体の育成後候補 `upg` に完全支配されているか判定する。
+/// リソース無制限・同種・同食材構成・サブスキル包含・全基礎性能で `upg >= cur` なら、
+/// どのチームに入れても `cur` が `upg` を上回ることは数学的にないため安全に枝刈りできる。
+fn is_dominated_by(cur: &SimPokemon, upg: &SimPokemon) -> bool {
+    if cur.box_index().is_none() || cur.box_index() != upg.box_index() {
+        return false;
+    }
+    if upg.use_candy > 0.0 || upg.use_shard > 0.0 {
+        return false;
+    }
+    if cur.base != upg.base || cur.bag_over_operation != upg.bag_over_operation {
+        return false;
+    }
+    if cur.food_list.len() != upg.food_list.len() {
+        return false;
+    }
+    for (cf, uf) in cur.food_list.iter().zip(&upg.food_list) {
+        if cf.food != uf.food || uf.num < cf.num {
+            return false;
+        }
+    }
+    if (upg.sub_skill_mask & cur.sub_skill_mask) != cur.sub_skill_mask {
+        return false;
+    }
+    upg.lv >= cur.lv
+        && upg.fixed_skill_lv >= cur.fixed_skill_lv
+        && upg.speed <= cur.speed
+        && upg.berry_energy >= cur.berry_energy
+        && upg.berry_num >= cur.berry_num
+        && upg.food_rate >= cur.food_rate
+        && upg.skill_rate >= cur.skill_rate
+        && upg.ceil_skill_rate >= cur.ceil_skill_rate
+        && upg.bag >= cur.bag
+        && upg.morning_heal_genki >= cur.morning_heal_genki
+        && upg.self_heal >= cur.self_heal
+        && upg.other_heal >= cur.other_heal
+        && upg.score >= cur.score
+        && upg.energy_per_day >= cur.energy_per_day
+        && upg.b_ep_d >= cur.b_ep_d
+        && upg.f_ep_d >= cur.f_ep_d
+}
+
+#[derive(Debug, Clone)]
+struct CandidateGroup {
+    /// `pool` 内のインデックス列（`score` 降順）
+    variants: Vec<usize>,
+    max_score: f64,
+    has_healer: bool,
+    has_sleep_exp: bool,
+    is_berry: bool,
+    is_food: bool,
+    is_skill: bool,
+    type_mask: u32,
+    has_changed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct TeamKey {
+    len: u8,
+    ids: [usize; 5],
+}
+
+impl TeamKey {
+    fn from_members(members: &[usize]) -> Self {
+        let mut ids = [0usize; 5];
+        let len = members.len().min(5);
+        ids[..len].copy_from_slice(&members[..len]);
+        ids[..len].sort_unstable();
+        Self { len: len as u8, ids }
+    }
+}
+
+fn type_bit(type_name: &str) -> u32 {
+    const TYPES: [&str; 18] = [
+        "ノーマル", "ほのお", "みず", "でんき", "くさ", "こおり", "かくとう", "どく", "じめん",
+        "ひこう", "エスパー", "むし", "いわ", "ゴースト", "ドラゴン", "あく", "はがね", "フェアリー",
+    ];
+    TYPES.iter().position(|&t| t == type_name).map(|i| 1u32 << i).unwrap_or(0)
+}
+
+#[inline]
+fn f64_to_atomic_bits(v: f64) -> u64 {
+    if v.is_finite() && v > 0.0 {
+        v.to_bits()
+    } else {
+        0
+    }
+}
+
+#[inline]
+fn atomic_bits_to_f64(bits: u64) -> f64 {
+    if bits == 0 {
+        -1.0
+    } else {
+        f64::from_bits(bits)
+    }
+}
+
+#[inline]
+fn update_global_border(global: &AtomicU64, value: f64) {
+    let bits = f64_to_atomic_bits(value);
+    if bits > 0 {
+        global.fetch_max(bits, Ordering::Relaxed);
+    }
+}
+
+fn rank_of(r: &TeamResult, sort_by_energy: bool) -> f64 {
+    if sort_by_energy { r.energy } else { r.score }
+}
+
+fn insert_top_k_dedup(
+    list: &mut Vec<(TeamKey, TeamResult)>,
+    key: TeamKey,
+    item: TeamResult,
+    keep_n: usize,
+    sort_by_energy: bool,
+) {
+    if let Some(existing) = list.iter_mut().find(|(k, _)| *k == key) {
+        if rank_of(&item, sort_by_energy) > rank_of(&existing.1, sort_by_energy) {
+            existing.1 = item;
+        }
+    } else {
+        list.push((key, item));
+    }
+    if sort_by_energy {
+        list.sort_by(|a, b| js::cmp_num(b.1.energy, a.1.energy).then_with(|| js::cmp_num(b.1.score, a.1.score)));
+    } else {
+        list.sort_by(|a, b| js::cmp_num(b.1.score, a.1.score));
+    }
+    list.truncate(keep_n);
+}
+
+struct GroupSearchPlan {
+    groups: Vec<CandidateGroup>,
+    /// `suffix_top_sum[g][r]` = グループ `g..` から `r` 個選んだときの `max_score` 合計の最大値
+    suffix_top_sum: Vec<[f64; 6]>,
+    suffix_healer: Vec<bool>,
+    suffix_sleep: Vec<usize>,
+    suffix_berry: Vec<usize>,
+    suffix_food: Vec<usize>,
+    suffix_skill: Vec<usize>,
+    suffix_type_mask: Vec<u32>,
+    suffix_changed: Vec<bool>,
+    req_healer: bool,
+    req_sleep: usize,
+    req_berry: usize,
+    req_food: usize,
+    req_skill: usize,
+    req_type_mask: u32,
+}
+
+impl GroupSearchPlan {
+    fn build(
+        pool: &[SimPokemon],
+        target_offset: usize,
+        config: &Config,
+        changed_target_flags: Option<&[bool]>,
+    ) -> Self {
+        let mut by_box: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        let mut unboxed: Vec<Vec<usize>> = Vec::new();
+        for idx in target_offset..pool.len() {
+            if let Some(bidx) = pool[idx].box_index() {
+                by_box.entry(bidx).or_default().push(idx);
+            } else {
+                unboxed.push(vec![idx]);
+            }
+        }
+        let mut groups: Vec<CandidateGroup> = by_box
+            .into_values()
+            .chain(unboxed)
+            .map(|mut variants| {
+                variants.sort_by(|&a, &b| js::cmp_num(pool[b].score, pool[a].score).then_with(|| a.cmp(&b)));
+                let max_score = variants.iter().map(|&i| pool[i].score).fold(f64::NEG_INFINITY, js::max);
+                let has_healer = variants.iter().any(|&i| is_team_healer(&pool[i]));
+                let has_sleep_exp = variants.iter().any(|&i| pool[i].has_sub_skill(SubSkillKind::SleepExpBonus));
+                let is_berry = variants.iter().any(|&i| pool[i].base().specialty == Specialty::Berry);
+                let is_food = variants.iter().any(|&i| pool[i].base().specialty == Specialty::Food);
+                let is_skill = variants.iter().any(|&i| pool[i].base().specialty == Specialty::Skill);
+                let type_mask = variants.iter().fold(0u32, |m, &i| m | type_bit(&pool[i].base().type_name));
+                let has_changed = changed_target_flags.is_some_and(|flags| {
+                    variants.iter().any(|&i| flags.get(i - target_offset).copied().unwrap_or(false))
+                });
+                CandidateGroup {
+                    variants,
+                    max_score,
+                    has_healer,
+                    has_sleep_exp,
+                    is_berry,
+                    is_food,
+                    is_skill,
+                    type_mask,
+                    has_changed,
+                }
+            })
+            .collect();
+        groups.sort_by(|a, b| js::cmp_num(b.max_score, a.max_score));
+
+        let g_len = groups.len();
+        let mut suffix_top_sum = vec![[0.0_f64; 6]; g_len + 1];
+        for g in 0..g_len {
+            let mut sum = 0.0;
+            for r in 1..=5 {
+                if g + r - 1 < g_len {
+                    sum += groups[g + r - 1].max_score;
+                }
+                suffix_top_sum[g][r] = sum;
+            }
+        }
+        let mut suffix_healer = vec![false; g_len + 1];
+        let mut suffix_sleep = vec![0usize; g_len + 1];
+        let mut suffix_berry = vec![0usize; g_len + 1];
+        let mut suffix_food = vec![0usize; g_len + 1];
+        let mut suffix_skill = vec![0usize; g_len + 1];
+        let mut suffix_type_mask = vec![0u32; g_len + 1];
+        let mut suffix_changed = vec![false; g_len + 1];
+        for g in (0..g_len).rev() {
+            let grp = &groups[g];
+            suffix_healer[g] = suffix_healer[g + 1] || grp.has_healer;
+            suffix_sleep[g] = suffix_sleep[g + 1] + grp.has_sleep_exp as usize;
+            suffix_berry[g] = suffix_berry[g + 1] + grp.is_berry as usize;
+            suffix_food[g] = suffix_food[g + 1] + grp.is_food as usize;
+            suffix_skill[g] = suffix_skill[g + 1] + grp.is_skill as usize;
+            suffix_type_mask[g] = suffix_type_mask[g + 1] | grp.type_mask;
+            suffix_changed[g] = suffix_changed[g + 1] || grp.has_changed;
+        }
+
+        let req = &config.team_simulation.require;
+        let req_type_mask = req
+            .type_num
+            .iter()
+            .filter(|(_, n)| **n > 0.0)
+            .fold(0u32, |m, (t, _)| m | type_bit(t));
+
+        Self {
+            groups,
+            suffix_top_sum,
+            suffix_healer,
+            suffix_sleep,
+            suffix_berry,
+            suffix_food,
+            suffix_skill,
+            suffix_type_mask,
+            suffix_changed,
+            req_healer: req.healer,
+            req_sleep: req.suimin_exp.max(0.0).ceil() as usize,
+            req_berry: req.specialty_num.get("きのみ").copied().unwrap_or(0.0).max(0.0).ceil() as usize,
+            req_food: req.specialty_num.get("食材").copied().unwrap_or(0.0).max(0.0).ceil() as usize,
+            req_skill: req.specialty_num.get("スキル").copied().unwrap_or(0.0).max(0.0).ceil() as usize,
+            req_type_mask,
+        }
+    }
+}
+
+/// 探索開始前の高速な初期解探索（局所探索 + キャッシュシード評価）で `global_border` を一気に引き上げる
+fn run_initial_seeds(
+    config: &Config,
+    pool: &[SimPokemon],
+    fixed_combinations: &[Vec<usize>],
+    plan: &GroupSearchPlan,
+    pickup: usize,
+    keep_n: usize,
     box_list: &[BoxPokemon],
-    evaluate_table: Option<&EvaluateTable>,
-    request: &TeamSimulationRequest,
+    external_seed_members: &[Vec<usize>],
+    global_border: &AtomicU64,
+) -> Result<Vec<(TeamKey, TeamResult)>, String> {
+    let sort_by_energy = config.team_simulation.sort_by_energy;
+    let mut env = TeamEvalEnv::new(config, pool.to_vec(), box_list);
+    let mut best: Vec<(TeamKey, TeamResult)> = Vec::new();
+    let mut local_border = atomic_bits_to_f64(global_border.load(Ordering::Relaxed));
+
+    let eval_and_record = |env: &mut TeamEvalEnv,
+                           members: &[usize],
+                           fixed_len: usize,
+                           best: &mut Vec<(TeamKey, TeamResult)>,
+                           local_border: &mut f64|
+     -> Result<Option<f64>, String> {
+        let mut ordered = members.to_vec();
+        ordered[fixed_len..].sort_by(|&a, &b| js::cmp_num(env.pool[b].score, env.pool[a].score).then_with(|| a.cmp(&b)));
+        let key = TeamKey::from_members(&ordered);
+        if let Some(res) = env.evaluate_members(&ordered, *local_border)? {
+            let rv = rank_of(&res, sort_by_energy);
+            insert_top_k_dedup(best, key, res, keep_n, sort_by_energy);
+            if best.len() >= keep_n {
+                *local_border = rank_of(&best[best.len() - 1].1, sort_by_energy);
+                update_global_border(global_border, *local_border);
+            }
+            return Ok(Some(rv));
+        }
+        Ok(None)
+    };
+
+    // 1. 外部キャッシュから渡されたシードチームを優先評価
+    for seed in external_seed_members {
+        if seed.len() <= 5 {
+            let fixed_len = fixed_combinations.first().map_or(0, Vec::len).min(seed.len());
+            let _ = eval_and_record(&mut env, seed, fixed_len, &mut best, &mut local_border)?;
+        }
+    }
+
+    // 2. グループ上位からの初期シード + 1匹入れ替え山登り（軽量: 高々数百回評価）
+    if pickup > 0 && plan.groups.len() >= pickup {
+        let g_len = plan.groups.len();
+        let search_width = g_len.min(25);
+        for fixed in fixed_combinations.iter().take(2) {
+            let fixed_len = fixed.len();
+            // シードA: スコア上位 pickup グループ
+            let mut starts: Vec<Vec<usize>> = vec![(0..pickup).collect()];
+            // シードB: ヒーラー先頭 + スコア上位
+            if let Some(h_idx) = plan.groups.iter().position(|g| g.has_healer)
+                && h_idx >= pickup
+            {
+                let mut s: Vec<usize> = (0..pickup - 1).collect();
+                s.push(h_idx);
+                starts.push(s);
+            }
+
+            for mut cur_groups in starts {
+                let mut members: Vec<usize> = Vec::with_capacity(5);
+                let mut cur_val = -1.0_f64;
+                members.clear();
+                members.extend_from_slice(fixed);
+                for &g in &cur_groups {
+                    members.push(plan.groups[g].variants[0]);
+                }
+                if let Some(v) = eval_and_record(&mut env, &members, fixed_len, &mut best, &mut local_border)? {
+                    cur_val = v;
+                }
+                // 2ラウンドの1匹入れ替え山登り
+                for _ in 0..2 {
+                    let mut improved = false;
+                    for slot in 0..pickup {
+                        let orig_g = cur_groups[slot];
+                        let mut best_g = orig_g;
+                        for cand_g in 0..search_width {
+                            if cur_groups.contains(&cand_g) {
+                                continue;
+                            }
+                            cur_groups[slot] = cand_g;
+                            members.clear();
+                            members.extend_from_slice(fixed);
+                            for &g in &cur_groups {
+                                members.push(plan.groups[g].variants[0]);
+                            }
+                            if let Some(v) = eval_and_record(&mut env, &members, fixed_len, &mut best, &mut local_border)?
+                                && v > cur_val
+                            {
+                                cur_val = v;
+                                best_g = cand_g;
+                                improved = true;
+                            }
+                        }
+                        cur_groups[slot] = best_g;
+                    }
+                    if !improved {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(best)
+}
+
+/// グループ単位の真の分枝限定法 (Branch & Bound) による並列チーム探索。
+/// `changed_target_flags` が `Some` の場合は、変更フラグが立っているターゲットを少なくとも1匹含むチームだけを探索する。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn search_teams_bnb(
+    config: &Config,
+    fixed: &[SimPokemon],
+    targets: &[SimPokemon],
+    box_list: &[BoxPokemon],
+    pickup: usize,
+    keep_n: usize,
+    changed_target_flags: Option<&[bool]>,
+    external_seed_members: &[Vec<usize>],
+    initial_border: f64,
     progress: &(dyn Fn(f64) + Sync),
-) -> Result<TeamSimulationResult, String> {
+) -> Result<Vec<TeamResult>, String> {
+    let pool: Vec<SimPokemon> = fixed.iter().chain(targets).cloned().collect();
+    let target_offset = fixed.len();
+    let fixed_combinations = build_fixed_combinations(fixed);
+    let plan = GroupSearchPlan::build(&pool, target_offset, config, changed_target_flags);
+    let g_len = plan.groups.len();
+    let sort_by_energy = config.team_simulation.sort_by_energy;
+
+    if g_len < pickup {
+        return Ok(Vec::new());
+    }
+
+    let global_border = AtomicU64::new(f64_to_atomic_bits(initial_border));
+
+    // 初期解探索（差分モードでないとき、または外部シードがあるときに実行）
+    let seed_results = if changed_target_flags.is_none() {
+        run_initial_seeds(
+            config,
+            &pool,
+            &fixed_combinations,
+            &plan,
+            pickup,
+            keep_n,
+            box_list,
+            external_seed_members,
+            &global_border,
+        )?
+    } else {
+        Vec::new()
+    };
+
+    // 先頭グループごとに組み合わせ見積もりでワーカーへ分配
+    let worker_num = config.thread_num().max(1);
+    let mut worker_tops: Vec<(f64, Vec<usize>)> = vec![(0.0, Vec::new()); worker_num];
+    if pickup == 0 {
+        worker_tops[0].0 = 1.0;
+        worker_tops[0].1.push(0);
+    } else {
+        for g0 in 0..=(g_len - pickup) {
+            let mut size = plan.groups[g0].variants.len() as f64;
+            for j in 1..pickup {
+                size *= (g_len - g0 - j) as f64;
+                size /= j as f64;
+            }
+            if let Some(min) = worker_tops.iter_mut().min_by(|a, b| js::cmp_num(a.0, b.0)) {
+                min.0 += size;
+                min.1.push(g0);
+            }
+        }
+    }
+
+    let total_groups = (g_len.saturating_sub(pickup) + 1).max(1) * fixed_combinations.len().max(1);
+    let done_groups = AtomicUsize::new(0);
+
+    let per_worker: Vec<Vec<(TeamKey, TeamResult)>> = worker_tops
+        .into_par_iter()
+        .filter(|(_, tops)| !tops.is_empty())
+        .map(|(_, top_groups)| -> Result<Vec<(TeamKey, TeamResult)>, String> {
+            let mut env = TeamEvalEnv::new(config, pool.clone(), box_list);
+            let use_score_bound = !sort_by_energy && !env.has_initial_buff;
+            let day_length = env.day_length;
+            let mut local_best: Vec<(TeamKey, TeamResult)> = Vec::new();
+            let mut local_border = atomic_bits_to_f64(global_border.load(Ordering::Relaxed));
+            let mut members_buf: Vec<usize> = Vec::with_capacity(5);
+            let mut eval_tick = 0usize;
+
+            for fixed_comb in &fixed_combinations {
+                let fixed_about: f64 = fixed_comb.iter().fold(0.0, |a, &i| a + env.pool[i].score);
+                let f_healer = fixed_comb.iter().any(|&i| is_team_healer(&env.pool[i]));
+                let f_sleep = fixed_comb.iter().filter(|&&i| env.pool[i].has_sub_skill(SubSkillKind::SleepExpBonus)).count();
+                let f_berry = fixed_comb.iter().filter(|&&i| env.pool[i].base().specialty == Specialty::Berry).count();
+                let f_food = fixed_comb.iter().filter(|&&i| env.pool[i].base().specialty == Specialty::Food).count();
+                let f_skill = fixed_comb.iter().filter(|&&i| env.pool[i].base().specialty == Specialty::Skill).count();
+                let f_type_mask = fixed_comb.iter().fold(0u32, |m, &i| m | type_bit(&env.pool[i].base().type_name));
+
+                if pickup == 0 {
+                    if changed_target_flags.is_none() {
+                        if let Some(res) = env.evaluate_members(fixed_comb, local_border)? {
+                            let key = TeamKey::from_members(fixed_comb);
+                            insert_top_k_dedup(&mut local_best, key, res, keep_n, sort_by_energy);
+                            if local_best.len() >= keep_n {
+                                local_border = local_border.max(rank_of(&local_best[local_best.len() - 1].1, sort_by_energy));
+                                update_global_border(&global_border, local_border);
+                            }
+                        }
+                    }
+                    let d = done_groups.fetch_add(1, Ordering::Relaxed) + 1;
+                    progress(1.0 / 9.0 + (d as f64 / total_groups as f64).min(1.0) * 8.0 / 9.0);
+                    continue;
+                }
+
+                struct DfsState<'env, 'b> {
+                    plan: &'b GroupSearchPlan,
+                    env: &'b mut TeamEvalEnv<'env>,
+                    global_border: &'b AtomicU64,
+                    local_best: &'b mut Vec<(TeamKey, TeamResult)>,
+                    local_border: f64,
+                    members_buf: &'b mut Vec<usize>,
+                    fixed_comb: &'b [usize],
+                    fixed_about: f64,
+                    pickup: usize,
+                    keep_n: usize,
+                    sort_by_energy: bool,
+                    use_score_bound: bool,
+                    day_length: f64,
+                    target_offset: usize,
+                    changed_flags: Option<&'b [bool]>,
+                    eval_tick: usize,
+                    chosen: [usize; 5],
+                }
+
+                #[allow(clippy::too_many_arguments)]
+                fn dfs(
+                    st: &mut DfsState<'_, '_>,
+                    depth: usize,
+                    start_g: usize,
+                    cur_about: f64,
+                    has_healer: bool,
+                    sleep: usize,
+                    berry: usize,
+                    food: usize,
+                    skill: usize,
+                    tmask: u32,
+                    hit_changed: bool,
+                ) -> Result<(), String> {
+                    let rem = st.pickup - depth;
+                    if rem == 0 {
+                        if st.changed_flags.is_some() && !hit_changed {
+                            return Ok(());
+                        }
+                        st.eval_tick += 1;
+                        if st.eval_tick.is_multiple_of(64) {
+                            let gb = atomic_bits_to_f64(st.global_border.load(Ordering::Relaxed));
+                            if gb > st.local_border {
+                                st.local_border = gb;
+                            }
+                        }
+                        if st.use_score_bound && (cur_about + st.fixed_about) * st.day_length < st.local_border {
+                            return Ok(());
+                        }
+                        st.members_buf.clear();
+                        st.members_buf.extend_from_slice(st.fixed_comb);
+                        let fixed_len = st.fixed_comb.len();
+                        st.members_buf.extend_from_slice(&st.chosen[..st.pickup]);
+                        // 本家と同じく対象枠を単体スコア降順（同スコアはpoolインデックス昇順）に並べる
+                        st.members_buf[fixed_len..].sort_by(|&a, &b| {
+                            js::cmp_num(st.env.pool[b].score, st.env.pool[a].score).then_with(|| a.cmp(&b))
+                        });
+                        if let Some(res) = st.env.evaluate_members(st.members_buf, st.local_border)? {
+                            let key = TeamKey::from_members(st.members_buf);
+                            insert_top_k_dedup(st.local_best, key, res, st.keep_n, st.sort_by_energy);
+                            if st.local_best.len() >= st.keep_n {
+                                let last_v = rank_of(&st.local_best[st.local_best.len() - 1].1, st.sort_by_energy);
+                                if last_v > st.local_border {
+                                    st.local_border = last_v;
+                                }
+                                update_global_border(st.global_border, st.local_border);
+                            }
+                        }
+                        return Ok(());
+                    }
+
+                    let g_len = st.plan.groups.len();
+                    let max_g = g_len - rem;
+                    // 現在のグローバルボーダーを同期
+                    let gb = atomic_bits_to_f64(st.global_border.load(Ordering::Relaxed));
+                    if gb > st.local_border {
+                        st.local_border = gb;
+                    }
+
+                    for g in start_g..=max_g {
+                        // 1. スコア上界によるサブツリー一括枝刈り（降順なので即 break）
+                        if st.use_score_bound {
+                            let max_possible = (cur_about + st.fixed_about + st.plan.suffix_top_sum[g][rem]) * st.day_length;
+                            if max_possible < st.local_border {
+                                break;
+                            }
+                        }
+                        // 2. 差分モード：まだ変更キャラ未選択で、残り全グループに変更キャラがいなければ即 break
+                        if st.changed_flags.is_some() && !hit_changed && !st.plan.suffix_changed[g] {
+                            break;
+                        }
+                        // 3. チーム条件による途中枝刈り（sort_by_energy / 初期バフ時でも常に安全）
+                        if st.plan.req_healer && !has_healer && !st.plan.suffix_healer[g] {
+                            break;
+                        }
+                        if sleep + st.plan.suffix_sleep[g].min(rem) < st.plan.req_sleep
+                            || berry + st.plan.suffix_berry[g].min(rem) < st.plan.req_berry
+                            || food + st.plan.suffix_food[g].min(rem) < st.plan.req_food
+                            || skill + st.plan.suffix_skill[g].min(rem) < st.plan.req_skill
+                        {
+                            break;
+                        }
+                        if (tmask | st.plan.suffix_type_mask[g]) & st.plan.req_type_mask != st.plan.req_type_mask {
+                            break;
+                        }
+
+                        // 最後の1枠で変更キャラ必須なら、変更フラグのないグループはスキップ
+                        if rem == 1 && st.changed_flags.is_some() && !hit_changed && !st.plan.groups[g].has_changed {
+                            continue;
+                        }
+
+                        let variants = &st.plan.groups[g].variants;
+                        for &v in variants {
+                            let p = &st.env.pool[v];
+                            let v_changed = st
+                                .changed_flags
+                                .is_some_and(|flags| flags.get(v - st.target_offset).copied().unwrap_or(false));
+                            if rem == 1 && st.changed_flags.is_some() && !hit_changed && !v_changed {
+                                continue;
+                            }
+                            let next_about = cur_about + p.score;
+                            if st.use_score_bound {
+                                let max_possible = (next_about + st.fixed_about + st.plan.suffix_top_sum[g + 1][rem - 1]) * st.day_length;
+                                if max_possible < st.local_border {
+                                    // グループ内も score 降順なので即 break
+                                    break;
+                                }
+                            }
+                            let v_healer = has_healer || is_team_healer(p);
+                            let v_sleep = sleep + p.has_sub_skill(SubSkillKind::SleepExpBonus) as usize;
+                            let sp = p.base().specialty;
+                            let v_berry = berry + (sp == Specialty::Berry) as usize;
+                            let v_food = food + (sp == Specialty::Food) as usize;
+                            let v_skill = skill + (sp == Specialty::Skill) as usize;
+                            let v_tmask = tmask | type_bit(&p.base().type_name);
+                            st.chosen[depth] = v;
+                            dfs(
+                                st,
+                                depth + 1,
+                                g + 1,
+                                next_about,
+                                v_healer,
+                                v_sleep,
+                                v_berry,
+                                v_food,
+                                v_skill,
+                                v_tmask,
+                                hit_changed || v_changed,
+                            )?;
+                        }
+                    }
+                    Ok(())
+                }
+
+                for &g0 in &top_groups {
+                    // 先頭グループ g0 を固定して depth=1 から探索
+                    let gb = atomic_bits_to_f64(global_border.load(Ordering::Relaxed));
+                    if gb > local_border {
+                        local_border = gb;
+                    }
+                    if use_score_bound && (fixed_about + plan.suffix_top_sum[g0][pickup]) * day_length < local_border {
+                        let d = done_groups.fetch_add(1, Ordering::Relaxed) + 1;
+                        progress(1.0 / 9.0 + (d as f64 / total_groups as f64).min(1.0) * 8.0 / 9.0);
+                        continue;
+                    }
+                    if changed_target_flags.is_some() && !plan.suffix_changed[g0] {
+                        let d = done_groups.fetch_add(1, Ordering::Relaxed) + 1;
+                        progress(1.0 / 9.0 + (d as f64 / total_groups as f64).min(1.0) * 8.0 / 9.0);
+                        continue;
+                    }
+
+                    let mut st = DfsState {
+                        plan: &plan,
+                        env: &mut env,
+                        global_border: &global_border,
+                        local_best: &mut local_best,
+                        local_border,
+                        members_buf: &mut members_buf,
+                        fixed_comb,
+                        fixed_about,
+                        pickup,
+                        keep_n,
+                        sort_by_energy,
+                        use_score_bound,
+                        day_length,
+                        target_offset,
+                        changed_flags: changed_target_flags,
+                        eval_tick,
+                        chosen: [0; 5],
+                    };
+                    for &v in &plan.groups[g0].variants {
+                        let p = &st.env.pool[v];
+                        let v_changed = changed_target_flags
+                            .is_some_and(|flags| flags.get(v - target_offset).copied().unwrap_or(false));
+                        if pickup == 1 && changed_target_flags.is_some() && !v_changed {
+                            continue;
+                        }
+                        let v_about = p.score;
+                        if use_score_bound {
+                            let max_possible = (v_about + fixed_about + plan.suffix_top_sum[g0 + 1][pickup - 1]) * day_length;
+                            if max_possible < st.local_border {
+                                break;
+                            }
+                        }
+                        let v_healer = f_healer || is_team_healer(p);
+                        let v_sleep = f_sleep + p.has_sub_skill(SubSkillKind::SleepExpBonus) as usize;
+                        let sp = p.base().specialty;
+                        let v_berry = f_berry + (sp == Specialty::Berry) as usize;
+                        let v_food = f_food + (sp == Specialty::Food) as usize;
+                        let v_skill = f_skill + (sp == Specialty::Skill) as usize;
+                        let v_tmask = f_type_mask | type_bit(&p.base().type_name);
+                        st.chosen[0] = v;
+                        dfs(
+                            &mut st,
+                            1,
+                            g0 + 1,
+                            v_about,
+                            v_healer,
+                            v_sleep,
+                            v_berry,
+                            v_food,
+                            v_skill,
+                            v_tmask,
+                            v_changed,
+                        )?;
+                    }
+                    local_border = st.local_border;
+                    eval_tick = st.eval_tick;
+
+                    let d = done_groups.fetch_add(1, Ordering::Relaxed) + 1;
+                    progress(1.0 / 9.0 + (d as f64 / total_groups as f64).min(1.0) * 8.0 / 9.0);
+                }
+            }
+            Ok(local_best)
+        })
+        .collect::<Result<_, _>>()?;
+
+    let mut merged: Vec<(TeamKey, TeamResult)> = Vec::new();
+    for (k, r) in seed_results {
+        insert_top_k_dedup(&mut merged, k, r, keep_n, sort_by_energy);
+    }
+    for worker_list in per_worker {
+        for (k, r) in worker_list {
+            insert_top_k_dedup(&mut merged, k, r, keep_n, sort_by_energy);
+        }
+    }
+    Ok(merged.into_iter().map(|(_, r)| r).collect())
+}
+
+/// チームシミュレーション用に正規化された `Config` を作る
+pub(crate) fn normalize_team_config(base_config: &Config, request: &TeamSimulationRequest) -> Config {
     let m = master();
     let mut config = base_config.clone();
     config.team_simulation.before_energy = Some(request.before_energy);
@@ -986,50 +1779,57 @@ pub fn run_team_simulation(
     }
     config.team_simulation.initial_cooking_change = Some(request.initial_cooking_change / 100.0);
     config.team_simulation.initial_cooking_power_up = Some(request.initial_cooking_power_up);
+    config
+}
 
-    progress(0.0);
+/// 候補ポケモン（固定枠・対象枠）を準備する（支配枝刈り込み）
+pub(crate) fn prepare_team_candidates(
+    config: &Config,
+    box_list: &[BoxPokemon],
+    evaluate_table: Option<&EvaluateTable>,
+) -> Result<Option<(Vec<SimPokemon>, Vec<SimPokemon>, usize)>, String> {
+    let m = master();
     let filtered = filter_pokemon(box_list, &config.simulation.filter).pokemon_list;
-    let mut pokemon_list = simulate_box(&config, &filtered, evaluate_table, true)?;
+    // 育成仮定で厳選結果を参照しないなら evaluate_table を渡さず不要な厳選計算を省く
+    let need_eval = config.simulation.fix
+        && (config.simulation.fix_check_list
+            || config.simulation.fix_border.is_some()
+            || config.simulation.fix_border_specialty.is_some());
+    let first_table = if need_eval { evaluate_table } else { None };
+    let mut pokemon_list = simulate_box(config, &filtered, first_table, true)?;
     for r in &mut pokemon_list {
         r.pokemon.sanitize_non_finite();
     }
-    progress(1.0 / 9.0);
 
     let ts = &config.team_simulation;
     let (mut fixed, mut targets, rest) = pick_candidates(&pokemon_list, ts, config.simulation.mode);
     if config.simulation.fix && config.simulation.fix_include_current {
         let mut no_fix_config = config.clone();
         no_fix_config.simulation.fix = false;
-        let mut no_fix_list = simulate_box(&no_fix_config, &filtered, evaluate_table, true)?;
+        // 育成前側は厳選結果を一切使わないため None を渡して厳選計算をスキップする
+        let mut no_fix_list = simulate_box(&no_fix_config, &filtered, None, true)?;
         for r in &mut no_fix_list {
             r.pokemon.sanitize_non_finite();
         }
         let (no_fix_fixed, no_fix_targets, _) = pick_candidates(&no_fix_list, ts, config.simulation.mode);
         for p in no_fix_fixed {
-            if !fixed.iter().any(|x| same_variant(x, &p)) {
+            if !fixed.iter().any(|x| same_variant(x, &p) || is_dominated_by(&p, x)) {
                 fixed.push(p);
             }
         }
         for p in no_fix_targets {
-            if !targets.iter().any(|x| same_variant(x, &p)) {
+            if !targets.iter().any(|x| same_variant(x, &p) || is_dominated_by(&p, x)) {
                 targets.push(p);
             }
         }
     }
     let pickup = 5usize.saturating_sub(fixed.iter().map(|x| x.box_index()).collect::<HashSet<_>>().len());
 
-    // げんき計算のキャッシュを効かせるため、ヒーラー、自身回復、その他の順に並べる
-    let truthy = |x: f64| x != 0.0 && !x.is_nan();
-    let mut ordered: Vec<SimPokemon> = targets.iter().filter(|p| truthy(p.other_heal)).cloned().collect();
-    ordered.extend(targets.iter().filter(|p| !truthy(p.other_heal) && truthy(p.self_heal)).cloned());
-    ordered.extend(targets.iter().filter(|p| !truthy(p.other_heal) && !truthy(p.self_heal)).cloned());
-    let mut targets = ordered;
-
     // ヒーラー指定があるのに対象ポケモン(固定枠+候補枠)にいなければ追加
     if ts.require.healer && !fixed.iter().any(is_team_healer) && !targets.iter().any(is_team_healer) {
         match rest.iter().filter(|x| is_team_healer(x)).max_by(|a, b| js::cmp_num(a.score, b.score)) {
             Some(top) => targets.push(top.clone()),
-            None => return Ok(TeamSimulationResult { target_day: ts.day, team_list: Vec::new() }),
+            None => return Ok(None),
         }
     }
 
@@ -1040,66 +1840,48 @@ pub fn run_team_simulation(
         {
             match rest.iter().find(|x| x.base().type_name == berry.type_name) {
                 Some(top) => targets.push(top.clone()),
-                None => return Ok(TeamSimulationResult { target_day: ts.day, team_list: Vec::new() }),
+                None => return Ok(None),
             }
         }
     }
 
-    let target_num = targets.len();
-
-    // 組み合わせを Worker(スレッド)ごとに分割
-    let worker_num = config.thread_num();
-    let mut params: Vec<(f64, Vec<usize>)> = vec![(0.0, Vec::new()); worker_num];
-    if target_num >= pickup {
-        for i in 0..=(target_num - pickup) {
-            let mut size = 1.0;
-            for j in 1..pickup {
-                size *= (target_num - i - j) as f64;
-                size /= j as f64;
-            }
-            let min = params.iter_mut().fold(None::<&mut (f64, Vec<usize>)>, |acc, x| match acc {
-                Some(a) if a.0 <= x.0 => Some(a),
-                _ => Some(x),
-            });
-            if let Some(min) = min {
-                min.0 += size;
-                min.1.push(i);
-            }
-        }
-    }
     targets.sort_by(|a, b| js::cmp_num(b.score, a.score));
+    Ok(Some((fixed, targets, pickup)))
+}
 
-    let total: f64 = params.iter().map(|x| x.0).sum::<f64>().max(1.0) * fixed.iter().map(|x| x.box_index()).collect::<HashSet<_>>().len().max(1) as f64;
-    let done = std::sync::atomic::AtomicUsize::new(0);
-    let tick = |n: usize| {
-        let d = done.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n;
-        progress(1.0 / 9.0 + d as f64 / total * 8.0 / 9.0);
+/// 本家 simulation.vue の `simulation()`
+pub fn run_team_simulation(
+    base_config: &Config,
+    box_list: &[BoxPokemon],
+    evaluate_table: Option<&EvaluateTable>,
+    request: &TeamSimulationRequest,
+    progress: &(dyn Fn(f64) + Sync),
+) -> Result<TeamSimulationResult, String> {
+    let config = normalize_team_config(base_config, request);
+    progress(0.0);
+    let Some((fixed, targets, pickup)) = prepare_team_candidates(&config, box_list, evaluate_table)? else {
+        progress(1.0);
+        return Ok(TeamSimulationResult { target_day: config.team_simulation.day, team_list: Vec::new() });
     };
+    progress(1.0 / 9.0);
 
-    let results: Vec<Vec<TeamResult>> = params
-        .into_par_iter()
-        .map(|(_, top_list)| {
-            let input = TeamInput {
-                config: &config,
-                target_num,
-                pickup,
-                top_list,
-                fixed_pokemon_list: &fixed,
-                target_pokemon_list: &targets,
-                box_pokemon_list: box_list,
-            };
-            simulate_team(&input, &tick)
-        })
-        .collect::<Result<_, _>>()?;
-    let mut team_list: Vec<TeamResult> = results.into_iter().flatten().collect();
-    if ts.sort_by_energy {
-        team_list.sort_by(|a, b| js::cmp_num(b.energy, a.energy).then_with(|| js::cmp_num(b.score, a.score)));
-    } else {
-        team_list.sort_by(|a, b| js::cmp_num(b.score, a.score));
-    }
-    team_list.truncate(ts.result_num.max(0.0) as usize);
+    let result_num = config.team_simulation.result_num.max(0.0) as usize;
+    let keep_n = result_num.max(10);
+    let mut team_list = search_teams_bnb(
+        &config,
+        &fixed,
+        &targets,
+        box_list,
+        pickup,
+        keep_n,
+        None,
+        &[],
+        -1.0,
+        progress,
+    )?;
+    team_list.truncate(result_num);
     progress(1.0);
-    Ok(TeamSimulationResult { target_day: ts.day, team_list })
+    Ok(TeamSimulationResult { target_day: config.team_simulation.day, team_list })
 }
 
 #[cfg(test)]
