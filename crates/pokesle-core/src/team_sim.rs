@@ -156,6 +156,7 @@ pub fn simulate_team(input: &TeamInput, progress: &(dyn Fn(usize) + Sync)) -> Re
     let config = input.config;
     let sim = &config.simulation;
     let ts = &config.team_simulation;
+    let sort_by_energy = ts.sort_by_energy;
     let food_len = m.foods.len();
     let mut best_result: Vec<TeamResult> = Vec::new();
     let mut border_score = -1.0_f64;
@@ -333,8 +334,9 @@ pub fn simulate_team(input: &TeamInput, progress: &(dyn Fn(usize) + Sync)) -> Re
 
         let mut body = |combination: &[usize], about_score: f64, pool: &mut Vec<SimPokemon>| -> Result<(), String> {
             // 初期バフ(1食目の鍋拡張・料理チャンス)があると単体概算スコア合計より実スコアが大きく跳ねるため、
-            // 枝刈りで料理シナジーの高いチームを取りこぼさないよう無効化する
-            if !has_initial_buff && (about_score + fixed_about) * day_length < border_score {
+            // 枝刈りで料理シナジーの高いチームを取りこぼさないよう無効化する。
+            // 最終エナジー順のときも単体スコア合計がエナジーの上界にならないため無効化する。
+            if !sort_by_energy && !has_initial_buff && (about_score + fixed_about) * day_length < border_score {
                 return Ok(());
             }
             members.clear();
@@ -689,7 +691,8 @@ pub fn simulate_team(input: &TeamInput, progress: &(dyn Fn(usize) + Sync)) -> Re
             };
             let score = energy * (shard_rate * sim.shard_weight / 100.0 + 1.0);
 
-            if border_score < score {
+            let rank_value = if sort_by_energy { energy } else { score };
+            if border_score < rank_value {
                 let mut list: Vec<TeamMember> = members
                     .iter()
                     .map(|&i| {
@@ -745,10 +748,15 @@ pub fn simulate_team(input: &TeamInput, progress: &(dyn Fn(usize) + Sync)) -> Re
                     remain_food_energy,
                     cooking_list: cooking_results.clone(),
                 });
-                best_result.sort_by(|a, b| js::cmp_num(b.score, a.score));
+                if sort_by_energy {
+                    best_result.sort_by(|a, b| js::cmp_num(b.energy, a.energy).then_with(|| js::cmp_num(b.score, a.score)));
+                } else {
+                    best_result.sort_by(|a, b| js::cmp_num(b.score, a.score));
+                }
                 best_result.truncate(10);
                 if best_result.len() >= 10 {
-                    border_score = best_result[best_result.len() - 1].score;
+                    let last = &best_result[best_result.len() - 1];
+                    border_score = if sort_by_energy { last.energy } else { last.score };
                 }
             }
             Ok(())
@@ -1084,7 +1092,11 @@ pub fn run_team_simulation(
         })
         .collect::<Result<_, _>>()?;
     let mut team_list: Vec<TeamResult> = results.into_iter().flatten().collect();
-    team_list.sort_by(|a, b| js::cmp_num(b.score, a.score));
+    if ts.sort_by_energy {
+        team_list.sort_by(|a, b| js::cmp_num(b.energy, a.energy).then_with(|| js::cmp_num(b.score, a.score)));
+    } else {
+        team_list.sort_by(|a, b| js::cmp_num(b.score, a.score));
+    }
     team_list.truncate(ts.result_num.max(0.0) as usize);
     progress(1.0);
     Ok(TeamSimulationResult { target_day: ts.day, team_list })
@@ -1379,5 +1391,50 @@ mod tests {
             .filter(|m| matches!(m, TeamMember::Pokemon { pokemon, .. } if is_team_healer(pokemon)))
             .count();
         assert_eq!(healer_count, 2);
+    }
+
+    #[test]
+    fn sort_by_energy_picks_highest_energy_team_from_all_candidates() {
+        let mut config = Config::default_config();
+        config.simulation.bag_over_operation = false;
+        config.simulation.fix = false;
+        config.simulation.shard_weight = 200.0;
+        config.team_simulation.max_rank_berry = 10.0;
+        config.team_simulation.max_rank_food = 0.0;
+        config.team_simulation.max_rank_all = 0.0;
+        config.team_simulation.max_rank_not_support = 0.0;
+        config.team_simulation.result_num = 1.0;
+
+        let req = TeamSimulationRequest {
+            target_day: Some(0.0),
+            until_sunday: false,
+            target_hour: 24.0,
+            initial_cooking_change: 0.0,
+            initial_cooking_power_up: 0.0,
+            before_energy: 0.0,
+        };
+
+        // ルカリオ(ゆめのかけらゲットS)はスコアが高く、バクフーンは最終エナジーが高い
+        let mut lucario = simple_box(0, "ルカリオ", 50.0, "ピュアなオイル");
+        lucario.skill_lv = Some(7.0);
+        let box_list = vec![
+            lucario,
+            simple_box(1, "バクフーン", 50.0, "あったかジンジャー"),
+            simple_box(2, "ライチュウ", 50.0, "とくせんリンゴ"),
+            simple_box(3, "オーダイル", 50.0, "マメミート"),
+            simple_box(4, "メガニウム", 50.0, "リラックスカカオ"),
+            simple_box(5, "トドゼルガ", 50.0, "ピュアなオイル"),
+        ];
+
+        config.team_simulation.sort_by_energy = false;
+        let by_score = run_team_simulation(&config, &box_list, None, &req, &|_| {}).unwrap();
+        assert_eq!(by_score.team_list.len(), 1);
+
+        config.team_simulation.sort_by_energy = true;
+        let by_energy = run_team_simulation(&config, &box_list, None, &req, &|_| {}).unwrap();
+        assert_eq!(by_energy.team_list.len(), 1);
+
+        assert!(by_score.team_list[0].score > by_energy.team_list[0].score);
+        assert!(by_energy.team_list[0].energy > by_score.team_list[0].energy);
     }
 }

@@ -460,6 +460,8 @@ pub struct TeamSimulationConfig {
     pub food_get_evaluate_type: f64,
     pub food_get_evaluate_rate: f64,
     pub require: TeamRequire,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sort_by_energy: bool,
 
     // 以下は実行時にだけ指定される
     /// 曜日(0:月曜～6:日曜)。None は1週間
