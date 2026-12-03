@@ -388,6 +388,7 @@ impl TeamView {
         let short = shared.config.extra.get("pokemonList").and_then(|v| v.get("subSkillShort")).and_then(|v| v.as_bool()).unwrap_or(true);
         let mut edit = None;
         let mut lv_change = None;
+        let mut fix_change = None;
         let lv_state = LvState { box_list: &shared.box_file.list, pending: &self.lv_pending };
         ui.vertical(|ui| {
             for (rank, idx) in order.into_iter().enumerate() {
@@ -403,6 +404,7 @@ impl TeamView {
                         let r = team_result::team_table(ui, team, &shared.config, result_config, setting, short, lv_state);
                         edit = edit.or(r.edit);
                         lv_change = lv_change.or(r.lv);
+                        fix_change = fix_change.or(r.fix);
                     });
                 });
                 r.header_response.on_hover_text("スコアは「エナジー×(100% + 追加ゆめのかけら ÷ エナジーによるゆめのかけら × ゆめのかけら評価倍率)」です。");
@@ -415,6 +417,12 @@ impl TeamView {
             } else {
                 self.lv_pending.insert(i, lv);
             }
+        }
+        if let Some((i, fix)) = fix_change
+            && let Some(p) = shared.box_file.list.get_mut(i)
+        {
+            p.fix = fix;
+            shared.save_box();
         }
         // 結果は計算し直さない(本家も同じ)
         if let Some(i) = edit

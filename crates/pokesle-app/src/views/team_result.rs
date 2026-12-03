@@ -292,6 +292,8 @@ pub struct TableResult {
     pub edit: Option<usize>,
     /// ◀▶で変えたLv(ボックス位置, Lv)
     pub lv: Option<(usize, f64)>,
+    /// 固定/除外アイコンで変えた fix 値(ボックス位置, fix)
+    pub fix: Option<(usize, Option<f64>)>,
 }
 
 /// 1チーム分の表
@@ -387,6 +389,7 @@ pub fn team_table(ui: &mut egui::Ui, team: &TeamResult, config: &Config, result_
     group(ui, "名前", cells);
 
     let lv_event: std::cell::Cell<Option<(usize, f64)>> = std::cell::Cell::new(None);
+    let fix_event: std::cell::Cell<Option<(usize, Option<f64>)>> = std::cell::Cell::new(None);
     let mut cells: Vec<Cell> = members
         .iter()
         .map(|t| match t {
@@ -395,6 +398,10 @@ pub fn team_table(ui: &mut egui::Ui, team: &TeamResult, config: &Config, result_
                 let index = p.box_index();
                 // 概算のあとに更新したLvがあれば、そちらを出す
                 let current = index.and_then(|i| lv_state.box_list.get(i)).map(|b| b.lv);
+                let current_fix = index
+                    .and_then(|i| lv_state.box_list.get(i))
+                    .map(|b| b.fix)
+                    .unwrap_or_else(|| p.box_pokemon.as_ref().and_then(|b| b.fix));
                 let pending = index.and_then(|i| lv_state.pending.get(&i).copied());
                 let simulated = p.box_pokemon.as_ref().map(|b| b.lv);
                 let text = match simulated.filter(|lv| *lv != p.lv) {
@@ -402,6 +409,7 @@ pub fn team_table(ui: &mut egui::Ui, team: &TeamResult, config: &Config, result_
                     None => p.lv.to_string(),
                 };
                 let lv_event = &lv_event;
+                let fix_event = &fix_event;
                 td(1, move |ui| {
                     let draw_label = |ui: &mut egui::Ui| {
                         match (pending, current) {
@@ -411,9 +419,31 @@ pub fn team_table(ui: &mut egui::Ui, team: &TeamResult, config: &Config, result_
                         };
                     };
                     if let (Some(i), Some(cur)) = (index, current) {
-                        if let Some(next) = style::lv_stepper(ui, pending.unwrap_or(cur), draw_label) {
-                            lv_event.set(Some((i, next)));
-                        }
+                        ui.horizontal(|ui| {
+                            if let Some(next) = style::lv_stepper(ui, pending.unwrap_or(cur), draw_label) {
+                                lv_event.set(Some((i, next)));
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.add_space(6.0);
+                                let (icon, color) = match current_fix {
+                                    Some(1.0) => (Icon::Fix, egui::Color32::from_rgb(0x66, 0xcc, 0x44)),
+                                    Some(-1.0) => (Icon::Exclude, egui::Color32::from_rgb(0xee, 0x44, 0x00)),
+                                    _ => (Icon::Fix, egui::Color32::from_gray(0x88)),
+                                };
+                                let r = icon_button(ui, icon, color)
+                                    .on_hover_text("チームのシミュレーションで固定・除外する設定\nクリックで 固定→除外→解除、右クリックで解除");
+                                if r.clicked() {
+                                    let next_fix = match current_fix {
+                                        None => Some(1.0),
+                                        Some(1.0) => Some(-1.0),
+                                        _ => None,
+                                    };
+                                    fix_event.set(Some((i, next_fix)));
+                                } else if r.secondary_clicked() {
+                                    fix_event.set(Some((i, None)));
+                                }
+                            });
+                        });
                     } else {
                         draw_label(ui);
                     }
@@ -428,7 +458,7 @@ pub fn team_table(ui: &mut egui::Ui, team: &TeamResult, config: &Config, result_
         })
         .collect();
     cells.push(empty(1));
-    group(ui, "Lv", cells);
+    group(ui, "Lv / 固定", cells);
 
     if result_config.simulation.fix && result_config.simulation.fix_resource_mode != 0.0 {
         let mut cells = per(&|t| num(1, pokemon(t).map(|p| fmt_num(p.use_candy)).unwrap_or_default()));
@@ -606,5 +636,5 @@ pub fn team_table(ui: &mut egui::Ui, team: &TeamResult, config: &Config, result_
         }
     }
     table.close(ui);
-    TableResult { edit: edit.get(), lv: lv_event.get() }
+    TableResult { edit: edit.get(), lv: lv_event.get(), fix: fix_event.get() }
 }
