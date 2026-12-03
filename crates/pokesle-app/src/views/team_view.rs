@@ -4,7 +4,8 @@ use std::collections::HashMap;
 
 use eframe::egui;
 use pokesle_core::data::master;
-use pokesle_core::team_sim::{run_team_simulation, TeamSimulationRequest, TeamSimulationResult};
+use pokesle_core::js::cmp_num;
+use pokesle_core::team_sim::{run_team_simulation, TeamResult, TeamSimulationRequest, TeamSimulationResult};
 
 use pokesle_core::config::Config;
 
@@ -335,6 +336,16 @@ impl TeamView {
             if ui.add_enabled_ui(has_results, |ui| style::form_button(ui, "すべて折りたたむ", style::ButtonKind::Normal)).inner.clicked() {
                 set_open = Some(false);
             }
+            let mut setting = ResultSetting::load(&shared.config);
+            let mut sort_changed = false;
+            ui.add_space(6.0);
+            ui.label("並び順:");
+            sort_changed |= ui.radio_value(&mut setting.sort_by_energy, false, "スコア降順").changed();
+            sort_changed |= ui.radio_value(&mut setting.sort_by_energy, true, "最終エナジー降順").changed();
+            if sort_changed {
+                setting.save(&mut shared.config);
+                shared.save_config();
+            }
         });
         if shared.box_file.list.is_empty() {
             ui.label("ボックスにポケモンを登録してください");
@@ -358,13 +369,19 @@ impl TeamView {
             return;
         }
         let setting = ResultSetting::load(&shared.config);
+        let order = sorted_team_indices(&result.team_list, setting.sort_by_energy);
         let short = shared.config.extra.get("pokemonList").and_then(|v| v.get("subSkillShort")).and_then(|v| v.as_bool()).unwrap_or(true);
         let mut edit = None;
         let mut lv_change = None;
         let lv_state = LvState { box_list: &shared.box_file.list, pending: &self.lv_pending };
         ui.vertical(|ui| {
-            for (rank, team) in result.team_list.iter().enumerate() {
-                let title = format!("{}: {} (最終エナジー:{})", rank + 1, fmt_num(team.score), fmt_num(team.energy));
+            for (rank, idx) in order.into_iter().enumerate() {
+                let team = &result.team_list[idx];
+                let title = if setting.sort_by_energy {
+                    format!("{}: 最終エナジー:{} (スコア:{})", rank + 1, fmt_num(team.energy), fmt_num(team.score))
+                } else {
+                    format!("{}: {} (最終エナジー:{})", rank + 1, fmt_num(team.score), fmt_num(team.energy))
+                };
                 let header = egui::CollapsingHeader::new(egui::RichText::new(title).strong()).id_salt(("team_result", rank)).default_open(rank == 0).open(set_open);
                 let r = header.show(ui, |ui| {
                     egui::ScrollArea::horizontal().id_salt(("team_result_scroll", rank)).show(ui, |ui| {
@@ -420,6 +437,12 @@ fn display_setting(ui: &mut egui::Ui, c: &mut Config) -> bool {
             ui.end_row();
             style::th(ui, "食材情報");
             changed |= ui.checkbox(&mut s.food, "食材情報").changed();
+            ui.end_row();
+            style::th(ui, "並び順");
+            ui.horizontal(|ui| {
+                changed |= ui.radio_value(&mut s.sort_by_energy, false, "スコア降順").changed();
+                changed |= ui.radio_value(&mut s.sort_by_energy, true, "最終エナジー降順").changed();
+            });
             ui.end_row();
         });
     });
@@ -549,4 +572,53 @@ fn parse_color(s: &str) -> Option<egui::Color32> {
     }
     let v = u32::from_str_radix(h, 16).ok()?;
     Some(egui::Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+/// チーム結果の表示順インデックスを返す（`sort_by_energy` が真なら最終エナジー降順、偽ならスコア降順）
+fn sorted_team_indices(team_list: &[TeamResult], sort_by_energy: bool) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..team_list.len()).collect();
+    if sort_by_energy {
+        order.sort_by(|&a, &b| {
+            cmp_num(team_list[b].energy, team_list[a].energy)
+                .then_with(|| cmp_num(team_list[b].score, team_list[a].score))
+        });
+    }
+    order
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_team(score: f64, energy: f64) -> TeamResult {
+        TeamResult {
+            before_energy: None,
+            energy,
+            raw_energy: energy,
+            energy_shard: 0.0,
+            research_exp: 0.0,
+            bonus_shard: 0.0,
+            skill_shard: 0.0,
+            today_shard: 0.0,
+            today_research_exp: 0.0,
+            score,
+            shard_bonus_count: 0.0,
+            research_exp_bonus_count: 0.0,
+            pokemon_list: Vec::new(),
+            use_food_num: Vec::new(),
+            add_food_num: Vec::new(),
+            default_food_num: Vec::new(),
+            food_num: Vec::new(),
+            cooking_power_up_effect_list: Vec::new(),
+            remain_food_energy: 0.0,
+            cooking_list: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn sorted_team_indices_switches_between_score_and_energy() {
+        let list = vec![dummy_team(300.0, 100.0), dummy_team(200.0, 250.0), dummy_team(150.0, 250.0)];
+        assert_eq!(sorted_team_indices(&list, false), vec![0, 1, 2]);
+        assert_eq!(sorted_team_indices(&list, true), vec![1, 2, 0]);
+    }
 }
