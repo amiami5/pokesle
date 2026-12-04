@@ -316,7 +316,9 @@ impl eframe::App for App {
             Tab::Setting => self.evaluate_view.ui(ui, &mut self.shared),
             Tab::EvaluateTable => self.evaluate_table_view.ui(ui, &mut self.shared),
             Tab::Credit => credit_view::ui(ui),
-            Tab::UiSetting => self.ui_setting_view.ui(ui, &mut self.shared),
+            Tab::UiSetting => {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.ui_setting_view.ui(ui, &mut self.shared));
+            }
             _ => {
                 ui.label("未実装です");
             }
