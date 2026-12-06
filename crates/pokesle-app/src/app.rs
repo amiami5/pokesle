@@ -50,6 +50,8 @@ pub struct Shared {
     pub ocr_setting: storage::OcrSetting,
     /// Google Cloud Vision の利用回数(認識するたびに増える。保存は呼び出し側が行う)
     pub vision_usage: std::sync::Arc<std::sync::Mutex<pokesle_ocr::google_vision::VisionUsage>>,
+    /// チームシミュレーションの永続キャッシュ（`data/team-sim-cache.json`）
+    pub team_sim_cache: std::sync::Arc<std::sync::Mutex<pokesle_core::sim_cache::TeamSimCache>>,
     pub status: String,
 }
 
@@ -171,6 +173,7 @@ impl App {
                 ui_setting,
                 ocr_setting: storage::load_ocr_setting(),
                 vision_usage: std::sync::Arc::new(std::sync::Mutex::new(storage::load_vision_usage())),
+                team_sim_cache: std::sync::Arc::new(std::sync::Mutex::new(storage::load_team_sim_cache())),
                 status: String::new(),
             },
             box_view,
@@ -313,7 +316,9 @@ impl eframe::App for App {
             Tab::Setting => self.evaluate_view.ui(ui, &mut self.shared),
             Tab::EvaluateTable => self.evaluate_table_view.ui(ui, &mut self.shared),
             Tab::Credit => credit_view::ui(ui),
-            Tab::UiSetting => self.ui_setting_view.ui(ui, &mut self.shared),
+            Tab::UiSetting => {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.ui_setting_view.ui(ui, &mut self.shared));
+            }
             _ => {
                 ui.label("未実装です");
             }

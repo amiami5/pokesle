@@ -333,6 +333,36 @@ pub fn save_ui_setting(setting: &UiSetting) -> Result<(), String> {
     write_json("ui-setting.json", setting)
 }
 
+const TEAM_SIM_CACHE_FILE: &str = "team-sim-cache.json";
+
+/// チームシミュレーションの永続キャッシュ（既存DBとは独立した使い捨てキャッシュファイル）
+pub fn load_team_sim_cache() -> pokesle_core::sim_cache::TeamSimCache {
+    let mut cache: pokesle_core::sim_cache::TeamSimCache =
+        read_json(TEAM_SIM_CACHE_FILE).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    cache.ensure_valid();
+    cache
+}
+
+pub fn save_team_sim_cache(cache: &pokesle_core::sim_cache::TeamSimCache) -> Result<(), String> {
+    write_json(TEAM_SIM_CACHE_FILE, cache)
+}
+
+pub fn clear_team_sim_cache() -> Result<(), String> {
+    clear_team_sim_cache_in(&dir())
+}
+
+fn clear_team_sim_cache_in(dir: &Path) -> Result<(), String> {
+    let path = dir.join(TEAM_SIM_CACHE_FILE);
+    for target in [&path, &path.with_extension("tmp")] {
+        match std::fs::remove_file(target) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,5 +484,23 @@ mod tests {
         migrate_legacy_data(&dir, &dir);
 
         assert_eq!(std::fs::read_to_string(dir.join("config.json")).unwrap(), r#"{"keep":true}"#);
+    }
+
+    #[test]
+    fn clear_team_sim_cache_removes_file_and_ignores_missing() {
+        let root = TempDir::new("clear_cache");
+        let dir = root.0.join("data");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache_path = dir.join(TEAM_SIM_CACHE_FILE);
+        let tmp_path = cache_path.with_extension("tmp");
+        std::fs::write(&cache_path, "{}").unwrap();
+        std::fs::write(&tmp_path, "{}").unwrap();
+
+        clear_team_sim_cache_in(&dir).unwrap();
+        assert!(!cache_path.exists());
+        assert!(!tmp_path.exists());
+
+        // ファイルが存在しない状態でもエラーにならない
+        clear_team_sim_cache_in(&dir).unwrap();
     }
 }

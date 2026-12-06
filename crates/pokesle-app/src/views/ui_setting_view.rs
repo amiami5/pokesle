@@ -171,6 +171,10 @@ impl UiSettingView {
 
         ui.add_space(16.0);
         ui.separator();
+        self.cache_section(ui, shared);
+
+        ui.add_space(16.0);
+        ui.separator();
         self.import_section(ui, shared);
         let Shared { ui_setting: setting, status, .. } = shared;
 
@@ -298,6 +302,37 @@ impl UiSettingView {
         if changed && let Err(e) = storage::save_ocr_setting(&shared.ocr_setting) {
             shared.status = format!("文字認識の設定を保存できませんでした: {e}");
         }
+    }
+
+    /// チーム編成シミュレーションの永続キャッシュ削除
+    fn cache_section(&self, ui: &mut egui::Ui, shared: &mut Shared) {
+        use crate::views::style;
+        ui.add_space(6.0);
+        ui.heading("チーム編成キャッシュ");
+        ui.add_space(4.0);
+
+        let cached_count = shared.team_sim_cache.lock().map(|c| c.entries.len()).unwrap_or(0);
+        ui.horizontal(|ui| {
+            if style::form_button(ui, "キャッシュを削除", style::ButtonKind::Important).clicked() {
+                if let Ok(mut guard) = shared.team_sim_cache.lock() {
+                    *guard = pokesle_core::sim_cache::TeamSimCache::default();
+                }
+                match storage::clear_team_sim_cache() {
+                    Ok(()) => {
+                        shared.status = "チーム編成のキャッシュを削除しました".to_string();
+                    }
+                    Err(e) => {
+                        shared.status = format!("チーム編成のキャッシュを削除できませんでした: {e}");
+                    }
+                }
+            }
+            ui.label(format!("保存中の計算結果: {cached_count} 件"));
+        });
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new("チーム編成シミュレーションの高速化用キャッシュ（team-sim-cache.json）を削除します。次回のチーム探索時に再計算されます。")
+                .color(style::muted()),
+        );
     }
 
     /// 本家ブラウザ版からの移行(設定・ボックス)
