@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::box_sim::{BoxResult, BoxSimulator};
 use crate::config::Config;
@@ -17,7 +18,7 @@ use crate::sim_pokemon::{BoxPokemon, SimPokemon};
 use crate::simulator::{HelpOption, Mode, PokemonSimulator, TeamCtx};
 
 /// ナイトキャップピカチュウ(本家 `data/nightcap_pikachu.js`)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NightCapPikachu {
     pub lv: f64,
     pub time: f64,
@@ -52,7 +53,7 @@ impl NightCapPikachu {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum TeamMember {
     Pokemon { pokemon: Box<SimPokemon>, shard_bonus: f64 },
     NightCapPikachu(NightCapPikachu),
@@ -67,7 +68,7 @@ impl TeamMember {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CookingResult {
     /// マスターの料理インデックス
     pub cooking: usize,
@@ -78,7 +79,7 @@ pub struct CookingResult {
     pub pot_size: f64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamResult {
     pub before_energy: Option<f64>,
     pub energy: f64,
@@ -880,7 +881,7 @@ pub struct TeamSimulationRequest {
 }
 
 /// チームシミュレーション全体の結果
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TeamSimulationResult {
     pub target_day: Option<f64>,
     pub team_list: Vec<TeamResult>,

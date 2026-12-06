@@ -13,8 +13,19 @@ use pokesle_core::config::Config;
 use super::pokemon_edit::{EditResult, PokemonEdit};
 use super::team_result::{self, LvState, ResultSetting};
 use super::{common_setting, fmt_num, pokemon_filter, style};
-use crate::app::Shared;
+use crate::app::{civil_from_days, Shared};
 use crate::job::Job;
+use crate::storage::{load_last_team_result, save_last_team_result, SavedTeamResult};
+
+fn format_jst_datetime(unix_secs: u64) -> String {
+    let jst = unix_secs as i64 + 9 * 3600;
+    let days = jst.div_euclid(86400);
+    let secs = jst.rem_euclid(86400);
+    let (y, m, d) = civil_from_days(days);
+    let h = secs / 3600;
+    let min = (secs % 3600) / 60;
+    format!("{y:04}/{m:02}/{d:02} {h:02}:{min:02}")
+}
 
 const DAYS: [&str; 7] = ["月曜", "火曜", "水曜", "木曜", "金曜", "土曜", "日曜"];
 
@@ -31,6 +42,10 @@ pub struct TeamView {
     job: Option<Job<TeamSimulationResult>>,
     /// 結果と、計算に使った設定
     result: Option<(TeamSimulationResult, Config)>,
+    /// 起動時に読み込んだ前回の保存結果を表示中か
+    showing_last_result: bool,
+    /// 前回実行日時(UNIX秒)
+    last_completed_at: Option<u64>,
     /// スコア降順で計算済みの結果キャッシュ
     cached_score_result: Option<(TeamSimulationResult, Config)>,
     /// 最終エナジー降順で計算済みの結果キャッシュ
@@ -50,6 +65,11 @@ pub struct TeamView {
 
 impl Default for TeamView {
     fn default() -> Self {
+        let saved = load_last_team_result();
+        let (result, showing_last_result, last_completed_at) = match saved {
+            Some(s) => (Some((s.result, s.config)), true, Some(s.completed_at)),
+            None => (None, false, None),
+        };
         TeamView {
             target_day: -1,
             one_day_only: false,
@@ -59,7 +79,9 @@ impl Default for TeamView {
             initial_cooking_power_up: 0.0,
             before_energy: 0.0,
             job: None,
-            result: None,
+            result,
+            showing_last_result,
+            last_completed_at,
             cached_score_result: None,
             cached_energy_result: None,
             last_sim_params: None,
@@ -92,6 +114,10 @@ impl TeamView {
                     } else {
                         self.cached_score_result = Some((r.clone(), cfg.clone()));
                     }
+                    let completed_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    let _ = save_last_team_result(&SavedTeamResult { result: r.clone(), config: cfg.clone(), completed_at });
+                    self.showing_last_result = false;
+                    self.last_completed_at = Some(completed_at);
                     self.result = Some((r, cfg));
                     self.error.clear();
                 }
@@ -384,6 +410,15 @@ impl TeamView {
             ui.label("条件を満たすチームが見つかりませんでした");
             return;
         }
+        if self.showing_last_result {
+            let dt = self.last_completed_at.filter(|&t| t > 0).map(format_jst_datetime);
+            let msg = match dt {
+                Some(dt) => format!("前回の実行結果（{dt}）を表示しています（この表示ではボックス編集・固定操作は反映されません）"),
+                None => "前回の実行結果を表示しています（この表示ではボックス編集・固定操作は反映されません）".to_string(),
+            };
+            style::small(ui, &msg, 700.0);
+            ui.add_space(4.0);
+        }
         let setting = ResultSetting::load(&shared.config);
         let order = sorted_team_indices(&result.team_list, setting.sort_by_energy);
         let short = shared.config.extra.get("pokemonList").and_then(|v| v.get("subSkillShort")).and_then(|v| v.as_bool()).unwrap_or(true);
@@ -412,24 +447,26 @@ impl TeamView {
                 ui.add_space(10.0);
             }
         });
-        if let Some((i, lv)) = lv_change {
-            if shared.box_file.list.get(i).is_some_and(|p| p.lv == lv) {
-                self.lv_pending.remove(&i);
-            } else {
-                self.lv_pending.insert(i, lv);
+        if !self.showing_last_result {
+            if let Some((i, lv)) = lv_change {
+                if shared.box_file.list.get(i).is_some_and(|p| p.lv == lv) {
+                    self.lv_pending.remove(&i);
+                } else {
+                    self.lv_pending.insert(i, lv);
+                }
             }
-        }
-        if let Some((i, fix)) = fix_change
-            && let Some(p) = shared.box_file.list.get_mut(i)
-        {
-            p.fix = fix;
-            shared.save_box();
-        }
-        // 結果は計算し直さない(本家も同じ)
-        if let Some(i) = edit
-            && let Some(p) = shared.box_file.list.get(i)
-        {
-            self.edit = Some(PokemonEdit::new(Some(i), Some(p.clone())));
+            if let Some((i, fix)) = fix_change
+                && let Some(p) = shared.box_file.list.get_mut(i)
+            {
+                p.fix = fix;
+                shared.save_box();
+            }
+            // 結果は計算し直さない(本家も同じ)
+            if let Some(i) = edit
+                && let Some(p) = shared.box_file.list.get(i)
+            {
+                self.edit = Some(PokemonEdit::new(Some(i), Some(p.clone())));
+            }
         }
     }
 
@@ -693,5 +730,19 @@ mod tests {
         let list = vec![dummy_team(300.0, 100.0), dummy_team(200.0, 250.0), dummy_team(150.0, 250.0)];
         assert_eq!(sorted_team_indices(&list, false), vec![0, 1, 2]);
         assert_eq!(sorted_team_indices(&list, true), vec![1, 2, 0]);
+    }
+
+    #[test]
+    fn saved_team_result_roundtrip_and_jst_format() {
+        let saved = SavedTeamResult {
+            result: TeamSimulationResult { target_day: Some(-1.0), team_list: vec![dummy_team(500.0, 400.0)] },
+            config: Config::default_config(),
+            completed_at: 0,
+        };
+        let json = serde_json::to_string(&saved).unwrap();
+        let loaded: SavedTeamResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.result.team_list.len(), 1);
+        assert_eq!(loaded.result.team_list[0].score, 500.0);
+        assert_eq!(format_jst_datetime(0), "1970/01/01 09:00");
     }
 }

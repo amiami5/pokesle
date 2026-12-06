@@ -38,16 +38,16 @@ pub struct BoxPokemon {
 }
 
 /// げんき回復イベント
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct HealEvent {
     pub effect: f64,
     pub time: f64,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub night: bool,
 }
 
 /// 発動するスキルと重み(ゆびをふる・スキルコピーでは複数になる)
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SkillWeight {
     /// スキルのインデックス
     pub skill: usize,
@@ -63,7 +63,7 @@ impl SkillWeight {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SimFood {
     /// 食材のインデックス
@@ -73,7 +73,7 @@ pub struct SimFood {
     pub energy: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct FoodProb {
     pub food: usize,
     pub num: f64,
@@ -82,7 +82,7 @@ pub struct FoodProb {
 }
 
 /// シミュレーション結果の1ポケモン分
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SimPokemon {
     pub box_pokemon: Option<BoxPokemon>,
     /// ポケモンのインデックス

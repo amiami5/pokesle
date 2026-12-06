@@ -38,13 +38,18 @@ fn grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
 /// 本家 CommonSetting。呼び出し側の横並び(horizontal_wrapped)の中で呼ぶ。変更があれば true。
 /// `box_list` は育成仮定の除外フィルタの件数表示に使う
 pub fn ui(ui: &mut egui::Ui, config: &mut Config, box_list: &[BoxPokemon]) -> bool {
+    ui_with_growth(ui, config, box_list, false)
+}
+
+/// `disable_growth` が true のときは育成設定(Lv固定・育成仮定)を無効化する(アメブモード用)
+pub fn ui_with_growth(ui: &mut egui::Ui, config: &mut Config, box_list: &[BoxPokemon], disable_growth: bool) -> bool {
     let mut changed = false;
     changed |= field_setting(ui, config);
     changed |= event_bonus_setting(ui, config);
     changed |= berry_setting(ui, config);
     changed |= skill_setting(ui, config);
     changed |= bag_over_setting(ui, config);
-    changed |= fix_setting(ui, config, box_list);
+    changed |= ui.add_enabled_ui(!disable_growth, |ui| fix_setting(ui, config, box_list)).inner;
     changed |= select_setting(ui, config);
     changed |= cooking_setting(ui, config);
     changed |= expect_setting(ui, config);

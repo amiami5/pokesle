@@ -334,6 +334,23 @@ pub fn save_ui_setting(setting: &UiSetting) -> Result<(), String> {
 }
 
 const TEAM_SIM_CACHE_FILE: &str = "team-sim-cache.json";
+const LAST_TEAM_RESULT_FILE: &str = "team-last-result.json";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedTeamResult {
+    pub result: pokesle_core::team_sim::TeamSimulationResult,
+    pub config: pokesle_core::config::Config,
+    pub completed_at: u64,
+}
+
+pub fn load_last_team_result() -> Option<SavedTeamResult> {
+    read_json(LAST_TEAM_RESULT_FILE).and_then(|v| serde_json::from_value(v).ok())
+}
+
+pub fn save_last_team_result(saved: &SavedTeamResult) -> Result<(), String> {
+    write_json(LAST_TEAM_RESULT_FILE, saved)
+}
 
 /// チームシミュレーションの永続キャッシュ（既存DBとは独立した使い捨てキャッシュファイル）
 pub fn load_team_sim_cache() -> pokesle_core::sim_cache::TeamSimCache {

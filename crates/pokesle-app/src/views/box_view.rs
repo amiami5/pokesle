@@ -76,16 +76,23 @@ enum Mode {
     Cleaning,
     /// ボックス整理(詳細)
     CleaningDetail,
+    /// アメブ
+    CandyBoost,
     /// まっしろミント
     PureMint,
 }
 
 impl Mode {
-    const ALL: [(Mode, &str); 4] =
-        [(Mode::Normal, "通常"), (Mode::Cleaning, "ボックス整理(簡易)"), (Mode::CleaningDetail, "ボックス整理(詳細)"), (Mode::PureMint, "まっしろミント")];
+    const ALL: [(Mode, &str); 5] = [
+        (Mode::Normal, "通常"),
+        (Mode::Cleaning, "ボックス整理(簡易)"),
+        (Mode::CleaningDetail, "ボックス整理(詳細)"),
+        (Mode::CandyBoost, "アメブ"),
+        (Mode::PureMint, "まっしろミント"),
+    ];
 
     fn cleaning(self) -> bool {
-        matches!(self, Mode::Cleaning | Mode::CleaningDetail)
+        matches!(self, Mode::Cleaning | Mode::CleaningDetail | Mode::CandyBoost)
     }
 }
 
@@ -438,6 +445,8 @@ pub(crate) struct ListSetting {
     simulated_info: bool,
     fix_score: bool,
     pub(crate) page_unit: Option<f64>,
+    #[serde(default, rename = "candyBoostIncludeNormal")]
+    candy_boost_include_normal: bool,
     cleaning: CleaningSetting,
     #[serde(flatten)]
     extra: serde_json::Map<String, serde_json::Value>,
@@ -475,6 +484,7 @@ impl Default for ListSetting {
             simulated_info: false,
             fix_score: false,
             page_unit: Some(50.0),
+            candy_boost_include_normal: false,
             cleaning: CleaningSetting::default(),
             extra: Default::default(),
         }
@@ -551,27 +561,29 @@ fn set_sort_info(shared: &mut Shared, sort: &[(String, i8)]) {
 }
 
 /// 見出しのクリックで並べ替えを切り替える(本家 setSort)
-/// クリック: 昇順 → 降順 → 解除。Shift+クリック: 並べ替えの条件を後ろに追加する
-fn toggle_sort(sort: &mut Vec<(String, i8)>, key: &str, shift: bool) {
+/// `desc_first` が true なら 降順 → 昇順 → 解除、false なら 昇順 → 降順 → 解除。
+/// Shift+クリック: 並べ替えの条件を後ろに追加する
+fn toggle_sort(sort: &mut Vec<(String, i8)>, key: &str, shift: bool, desc_first: bool) {
+    let first_dir: i8 = if desc_first { -1 } else { 1 };
     if shift {
         match sort.last_mut() {
             Some((k, dir)) if k == key => {
-                if *dir == 1 {
-                    *dir = -1;
+                if *dir == first_dir {
+                    *dir = -first_dir;
                 } else {
                     sort.pop();
                 }
             }
             _ => {
                 sort.retain(|(k, _)| k != key);
-                sort.push((key.to_string(), 1));
+                sort.push((key.to_string(), first_dir));
             }
         }
     } else {
         match sort.first() {
-            Some((k, 1)) if k == key => *sort = vec![(key.to_string(), -1)],
+            Some((k, dir)) if k == key && *dir == first_dir => *sort = vec![(key.to_string(), -first_dir)],
             Some((k, _)) if k == key => sort.clear(),
-            _ => *sort = vec![(key.to_string(), 1)],
+            _ => *sort = vec![(key.to_string(), first_dir)],
         }
     }
 }
@@ -638,7 +650,7 @@ impl Col {
                 }
             }
         }
-        if setting.candy {
+        if setting.candy || mode == Mode::CandyBoost {
             list.extend((0..CANDY_COLUMNS.len()).map(Col::Candy));
         }
         if setting.base_info {
@@ -654,6 +666,27 @@ impl Col {
             list.extend((0..DETAIL_COLUMNS.len()).map(Col::Detail));
         }
         list
+    }
+
+    /// 最初のクリックで降順にする列か(番号・Lv・文字列以外の数値列)
+    fn sort_descending_first(self) -> bool {
+        match self {
+            Col::Score | Col::Eval(..) | Col::SleepTime | Col::FoodNum(_) | Col::Detail(_) => true,
+            Col::Candy(n) => n != 1, // 目標Lv(training) 以外は数値列として降順優先
+            Col::Op
+            | Col::SeedNo
+            | Col::PokemonNo
+            | Col::Index
+            | Col::Name
+            | Col::HitCheck
+            | Col::Memo
+            | Col::Lv
+            | Col::Food
+            | Col::SkillLv
+            | Col::Sub(_)
+            | Col::Nature
+            | Col::Base(_) => false,
+        }
     }
 
     /// 並べ替え・列の並びの保存に使うキー(本家と同じ)
@@ -1017,6 +1050,7 @@ impl BoxView {
         self.mode = match mode {
             "cleaning" => Mode::Cleaning,
             "cleaning_detail" | "cleaning_detail1" => Mode::CleaningDetail,
+            "candy_boost" | "candyBoost" => Mode::CandyBoost,
             "pure_mint" => Mode::PureMint,
             _ => Mode::Normal,
         };
@@ -1068,7 +1102,7 @@ impl BoxView {
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
-            changed |= common_setting::ui(ui, &mut shared.config, &shared.box_file.list);
+            changed |= common_setting::ui_with_growth(ui, &mut shared.config, &shared.box_file.list, self.mode == Mode::CandyBoost);
             display_setting(ui, shared);
         });
         if changed {
@@ -1145,6 +1179,23 @@ impl BoxView {
                 }
             }
         });
+        if self.mode == Mode::CandyBoost {
+            ui.add_space(5.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 5.0);
+                style::th(ui, "アメブースト");
+                let mut candy_changed = false;
+                ui.label("EXP倍率");
+                candy_changed |= style::number(ui, &mut shared.config.candy.boost_multiply, 0.1, 48.0);
+                ui.label("倍");
+                ui.label("かけら倍率");
+                candy_changed |= style::number(ui, &mut shared.config.candy.boost_shard, 0.1, 48.0);
+                ui.label("倍");
+                if candy_changed {
+                    shared.save_config();
+                }
+            });
+        }
         if self.mode == Mode::CleaningDetail {
             ui.add_space(5.0);
             let detail = match self.detail_seed.as_ref().or(self.detail_pokemon.as_ref()) {
@@ -1164,6 +1215,9 @@ impl BoxView {
                 self.results.clear();
             } else {
                 let mut config = shared.sim_config();
+                if self.mode == Mode::CandyBoost {
+                    config.simulation.fix = false;
+                }
                 config.cleaning = self.mode.cleaning();
                 config.pure_mint = self.mode == Mode::PureMint;
                 let list = shared.box_file.list.clone();
@@ -1192,10 +1246,14 @@ impl BoxView {
             self.page = self.page.min(max - 1);
         }
 
-        // 下段: ページ送り・追加・TSV
+        // 下段: ページ送り・アメブサマリ・追加・TSV
         egui::Panel::bottom("box_actions").frame(egui::Frame::new().inner_margin(egui::Margin { top: 6, ..Default::default() })).show(ui, |ui| {
             if let Some(max) = page_max.filter(|_| show_list) {
                 self.pager(ui, max);
+                ui.add_space(4.0);
+            }
+            if self.mode == Mode::CandyBoost {
+                candy_boost_summary_ui(ui, shared);
                 ui.add_space(4.0);
             }
             ui.horizontal(|ui| {
@@ -1514,7 +1572,8 @@ impl BoxView {
             if let Some(help) = detail_help(&title) {
                 r = r.on_hover_text(help);
             }
-            r = r.on_hover_text("クリックで並べ替え(昇順→降順→解除)\nShift+クリックで条件を追加\nドラッグで列を入れ替え\n区切り線をダブルクリックで幅を自動調整");
+            let order_hint = if col.sort_descending_first() { "降順→昇順→解除" } else { "昇順→降順→解除" };
+            r = r.on_hover_text(format!("クリックで並べ替え({order_hint})\nShift+クリックで条件を追加\nドラッグで列を入れ替え\n区切り線をダブルクリックで幅を自動調整"));
             let on_resize_border = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| (p.x - rect.right()).abs() <= 4.0);
             if r.clicked() && !on_resize_border {
                 ev.push(TableEvent::Sort(key.clone(), ui.input(|i| i.modifiers.shift)));
@@ -1982,7 +2041,8 @@ impl BoxView {
         for e in events {
             match e {
                 TableEvent::Sort(key, shift) => {
-                    toggle_sort(&mut sort, &key, shift);
+                    let desc_first = columns.iter().any(|c| c.key() == key && c.sort_descending_first());
+                    toggle_sort(&mut sort, &key, shift, desc_first);
                     sort_changed = true;
                 }
                 TableEvent::Width(key, w) => {
@@ -2307,7 +2367,8 @@ impl BoxView {
             });
 
         if let Some((key, shift)) = sort_click {
-            toggle_sort(&mut self.summary_sort, &key, shift);
+            let desc_first = matches!(key.as_str(), "num" | "checklistChecked");
+            toggle_sort(&mut self.summary_sort, &key, shift, desc_first);
         }
         if let Some((pokemon, seed)) = pick {
             self.detail_pokemon = pokemon;
@@ -3016,6 +3077,60 @@ fn shift_set_on_move(set: &mut HashSet<usize>, from: usize, to: usize) {
     }
 }
 
+fn candy_boost_summary(list: &[BoxPokemon], config: &pokesle_core::config::Config, include_normal: bool) -> (f64, f64, f64) {
+    let m = master();
+    let mut shard = 0.0;
+    let mut candy = 0.0;
+    let mut candy_by_name: HashMap<&str, f64> = HashMap::new();
+
+    for p in list {
+        let Some(base) = m.pokemon(&p.name) else { continue };
+        let info = calc_require_info(p, m.nature(&p.nature), &config.candy);
+        if let Some(best_boost_num) = info.best_boost_candy_num {
+            shard += info.best_boost_candy_shard.unwrap_or(0.0)
+                + if include_normal { info.best_normal_candy_shard.unwrap_or(0.0) } else { 0.0 };
+            candy += best_boost_num + if include_normal { info.best_normal_candy_num.unwrap_or(0.0) } else { 0.0 };
+        } else {
+            shard += info.boost_candy_shard.unwrap_or(0.0);
+            candy += info.boost_candy_num.unwrap_or(0.0);
+        }
+        *candy_by_name.entry(base.candy_name.as_str()).or_default() += info.boost_candy_num.unwrap_or(0.0);
+    }
+
+    let mut shortage = 0.0;
+    for (name, required) in candy_by_name {
+        let bag = config.candy.bag.get(name).copied().unwrap_or(0.0);
+        shortage += (required - bag).max(0.0);
+    }
+    (shard, candy, shortage)
+}
+
+fn candy_boost_summary_ui(ui: &mut egui::Ui, shared: &mut Shared) {
+    let mut setting = ListSetting::load(shared);
+    let (shard, candy, shortage) = candy_boost_summary(&shared.box_file.list, &shared.config, setting.candy_boost_include_normal);
+    let s = (shortage / 3.0).ceil();
+    let m = (shortage / 20.0).ceil();
+    let l = (shortage / 100.0).ceil();
+
+    egui::Frame::new()
+        .fill(style::surface())
+        .stroke(egui::Stroke::new(1.0, style::line_color()))
+        .corner_radius(6)
+        .inner_margin(8)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(12.0, 4.0);
+                style::th(ui, "サマリ情報");
+                if ui.checkbox(&mut setting.candy_boost_include_normal, "ブースト外も集計対象にする").changed() {
+                    setting.save(shared);
+                }
+                ui.label(format!("かけら合計: {}", fmt_num(shard)));
+                ui.label(format!("消費アメ合計: {}", fmt_num(candy)));
+                ui.label(format!("不足アメ: {} (ばんのうアメ換算 S: {} / M: {} / L: {})", fmt_num(shortage), fmt_num(s), fmt_num(m), fmt_num(l)));
+            });
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3040,5 +3155,25 @@ mod tests {
             vec![vec!["ピカチュウ", "きのみS"], vec!["ライチュウ"], vec!["ゲンガー", "おてボ"]]
         );
         assert!(split_keyword_groups("  | OR  ").is_empty());
+    }
+
+    #[test]
+    fn sort_direction_prefers_descending_for_numeric_columns() {
+        let mut sort = Vec::new();
+        // スコア等の数値列は初回クリックで降順(-1) → 昇順(1) → 解除
+        toggle_sort(&mut sort, "score", false, Col::Score.sort_descending_first());
+        assert_eq!(sort, vec![("score".into(), -1)]);
+        toggle_sort(&mut sort, "score", false, Col::Score.sort_descending_first());
+        assert_eq!(sort, vec![("score".into(), 1)]);
+        toggle_sort(&mut sort, "score", false, Col::Score.sort_descending_first());
+        assert!(sort.is_empty());
+
+        // No・Lv 等は従来通り昇順(1) → 降順(-1) → 解除
+        toggle_sort(&mut sort, "lv", false, Col::Lv.sort_descending_first());
+        assert_eq!(sort, vec![("lv".into(), 1)]);
+        toggle_sort(&mut sort, "lv", false, Col::Lv.sort_descending_first());
+        assert_eq!(sort, vec![("lv".into(), -1)]);
+        toggle_sort(&mut sort, "lv", false, Col::Lv.sort_descending_first());
+        assert!(sort.is_empty());
     }
 }
