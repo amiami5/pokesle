@@ -44,6 +44,8 @@ enum Detail {
     Skill(usize),
     /// 食材の取得数のグラフ(本家 check-list/food/_name.vue)
     FoodGraph(usize),
+    /// スキル発動回数のグラフ(本家 check-list/skill/_name.vue)
+    SkillGraph(usize),
 }
 
 /// 小窓の1行(ボックス内の位置, 値1, 値2)
@@ -287,15 +289,15 @@ impl CheckListView {
             Tab::Setting => None,
         };
         if let Some(d) = open {
-            if matches!(d, Detail::FoodGraph(_)) {
+            if matches!(d, Detail::FoodGraph(_) | Detail::SkillGraph(_)) {
                 self.graph_x = (0.0, 100.0);
             }
             self.detail = Some(d);
         }
-        if let Some(Detail::FoodGraph(i)) = self.detail {
-            self.graph_window(ui.ctx(), &shared.config, shared.usable_evaluate_table(), i);
-        } else {
-            self.detail_window(ui.ctx(), &shared.config);
+        match self.detail {
+            Some(Detail::FoodGraph(i)) => self.graph_window(ui.ctx(), &shared.config, shared.usable_evaluate_table(), false, i),
+            Some(Detail::SkillGraph(i)) => self.graph_window(ui.ctx(), &shared.config, shared.usable_evaluate_table(), true, i),
+            _ => self.detail_window(ui.ctx(), &shared.config),
         }
     }
 
@@ -559,64 +561,115 @@ impl CheckListView {
                                 open = Some(Detail::Skill(i));
                             }
                         });
-                        row.col(|_| {});
+                        row.col(|ui| {
+                            if ui.small_button("グラフ").on_hover_text("全食材構成×全サブスキル×全せいかくのスキル発動回数のグラフ").clicked() {
+                                open = Some(Detail::SkillGraph(i));
+                            }
+                        });
                     });
                 });
         });
         open
     }
 
-    /// 食材の取得数のグラフ。全食材構成×全サブスキル×全せいかくの分布を、ポケモンごとの線で出す。
+    /// 食材の取得数またはスキル発動回数のグラフ。全食材構成×全サブスキル×全せいかくの分布を、ポケモンごとの線で出す。
     /// 赤線は設定した厳選基準、青線はボックスの最良(評価方法に関係なく表示)。
     /// マウスホイールで横軸を拡大・縮小、ドラッグで横に移動する
-    fn graph_window(&mut self, ctx: &egui::Context, config: &Config, table: Option<&EvaluateTable>, row: usize) {
+    fn graph_window(&mut self, ctx: &egui::Context, config: &Config, table: Option<&EvaluateTable>, is_skill: bool, row: usize) {
         let (Some(c), Some(table)) = (&self.computed, table) else { return };
-        let Some(r) = c.food.rows.get(row) else { return };
         let m = master();
-        let food_name = m.foods[r.food].name.clone();
-        let lv = config.summary.checklist.food.border_lv.map(|v| v as u32);
-        let (border, best) = (r.border, r.score);
 
-        // ポケモンごとの点列(昇順に並べた個数を、0〜100% の位置に並べる)
         struct Line {
             label: String,
             points: Vec<(f64, f64)>,
         }
         let mut lines: Vec<Line> = Vec::new();
-        for (name, by_lv) in &table.pokemon {
-            let Some(pokemon) = m.pokemon(name) else { continue };
-            let Some(combos) = lv.and_then(|lv| by_lv.get(&lv)) else { continue };
-            let mut matched = false;
-            let mut scores: Vec<f64> = Vec::new();
-            for set in combos.values() {
-                for (index, food) in pokemon.food_list.iter().enumerate() {
-                    let list = match index {
-                        0 => &set.food1,
-                        1 => &set.food2,
-                        _ => &set.food3,
-                    };
-                    if list.is_empty() || food.name != food_name {
-                        continue;
+        let (title, description, border, best) = if !is_skill {
+            let Some(r) = c.food.rows.get(row) else { return };
+            let food_name = m.foods[r.food].name.clone();
+            let lv = config.summary.checklist.food.border_lv.map(|v| v as u32);
+            let border = r.border;
+            let best = if r.score.is_finite() { r.score } else { c.food.best_score_map.get(&r.food).copied().unwrap_or(f64::NAN) };
+            for (name, by_lv) in &table.pokemon {
+                let Some(pokemon) = m.pokemon(name) else { continue };
+                let Some(combos) = lv.and_then(|lv| by_lv.get(&lv)) else { continue };
+                let mut matched = false;
+                let mut scores: Vec<f64> = Vec::new();
+                for set in combos.values() {
+                    for (index, food) in pokemon.food_list.iter().enumerate() {
+                        let list = match index {
+                            0 => &set.food1,
+                            1 => &set.food2,
+                            _ => &set.food3,
+                        };
+                        if list.is_empty() || food.name != food_name {
+                            continue;
+                        }
+                        if list.iter().any(|s| !border.is_finite() || border <= *s) {
+                            matched = true;
+                        }
+                        scores.extend(list.iter().copied());
                     }
-                    if list.iter().any(|s| border <= *s) {
-                        matched = true;
-                    }
-                    scores.extend(list.iter().copied());
+                }
+                if matched && !scores.is_empty() {
+                    scores.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    let n = scores.len();
+                    let last = scores[n - 1];
+                    let points = scores.iter().enumerate().map(|(i, s)| (if n > 1 { i as f64 / (n - 1) as f64 * 100.0 } else { 0.0 }, *s)).collect();
+                    lines.push(Line { label: format!("{name}({})", fmt_fixed(last, 1)), points });
                 }
             }
-            if matched && !scores.is_empty() {
-                scores.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                let n = scores.len();
-                let last = scores[n - 1];
-                let points = scores.iter().enumerate().map(|(i, s)| (if n > 1 { i as f64 / (n - 1) as f64 * 100.0 } else { 0.0 }, *s)).collect();
-                lines.push(Line { label: format!("{name}({})", fmt_fixed(last, 1)), points });
+            (
+                format!("{food_name}の取得数"),
+                "全食材構成×全サブスキル×全せいかくの組み合わせの食材取得数のグラフです。赤線は設定した厳選基準のスコア、青線はあなたのボックスにいる最良のポケモンのスコアです。ホイールで横軸を拡大・縮小、ドラッグで横に移動できます。",
+                border,
+                best,
+            )
+        } else {
+            let Some(r) = c.skill.rows.get(row) else { return };
+            let skill_name = m.skills[r.skill].name.clone();
+            let lv = config.summary.checklist.skill.border_lv.map(|v| v as u32);
+            let border = r.border;
+            let best = if r.score.is_finite() { r.score } else { c.skill.best_score_map.get(&r.skill).copied().unwrap_or(f64::NAN) };
+            for (name, by_lv) in &table.pokemon {
+                let Some(pokemon) = m.pokemon(name) else { continue };
+                if pokemon.skill != r.skill {
+                    continue;
+                }
+                let Some(combos) = lv.and_then(|lv| by_lv.get(&lv)) else { continue };
+                let mut matched = false;
+                let mut scores: Vec<f64> = Vec::new();
+                for set in combos.values() {
+                    let list: Vec<f64> = set.skill.iter().copied().filter(|s| s.is_finite()).collect();
+                    if list.is_empty() {
+                        continue;
+                    }
+                    if list.iter().any(|s| !border.is_finite() || border <= *s) {
+                        matched = true;
+                    }
+                    scores.extend(list);
+                }
+                if matched && !scores.is_empty() {
+                    scores.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    let n = scores.len();
+                    let last = scores[n - 1];
+                    let points = scores.iter().enumerate().map(|(i, s)| (if n > 1 { i as f64 / (n - 1) as f64 * 100.0 } else { 0.0 }, *s)).collect();
+                    lines.push(Line { label: format!("{name}({})", fmt_fixed(last, 1)), points });
+                }
             }
-        }
+            (
+                format!("{skill_name}の発動回数"),
+                "全食材構成×全サブスキル×全せいかくの組み合わせの1日あたりのスキル発動回数のグラフです。赤線は設定した厳選基準のスコア、青線はあなたのボックスにいる最良のポケモンのスコアです。ホイールで横軸を拡大・縮小、ドラッグで横に移動できます。",
+                border,
+                best,
+            )
+        };
         lines.sort_by(|a, b| b.points.last().map(|p| p.1).partial_cmp(&a.points.last().map(|p| p.1)).unwrap_or(std::cmp::Ordering::Equal));
 
         let mut open = true;
-        egui::Window::new(format!("{food_name}の取得数")).id(egui::Id::new("checklist_food_graph")).open(&mut open).default_size([820.0, 600.0]).show(ctx, |ui| {
-            ui.label("全食材構成×全サブスキル×全せいかくの組み合わせの食材取得数のグラフです。赤線は設定した厳選基準のスコア、青線はあなたのボックスにいる最良のポケモンのスコアです。ホイールで横軸を拡大・縮小、ドラッグで横に移動できます。");
+        let window_id = if is_skill { "checklist_skill_graph" } else { "checklist_food_graph" };
+        egui::Window::new(title).id(egui::Id::new(window_id)).open(&mut open).default_size([820.0, 600.0]).show(ctx, |ui| {
+            ui.label(description);
             let size = egui::vec2(ui.available_width().max(400.0), 380.0);
             let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
             let plot = egui::Rect::from_min_max(rect.min + egui::vec2(48.0, 8.0), rect.max - egui::vec2(10.0, 26.0));
@@ -742,7 +795,7 @@ impl CheckListView {
                 (m.foods[r.food].name.clone(), ["個数", "レベル", "ポケモン"], score_lines(&r.list))
             }
             // グラフは別の窓(graph_window)で描く
-            Detail::FoodGraph(_) => return,
+            Detail::FoodGraph(_) | Detail::SkillGraph(_) => return,
             Detail::Skill(i) => {
                 let Some(r) = c.skill.rows.get(i) else { return };
                 (m.skills[r.skill].name.clone(), ["回数", "レベル", "ポケモン"], score_lines(&r.list))

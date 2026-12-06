@@ -176,13 +176,14 @@ fn skill_lv_line(s: &str) -> Option<f64> {
     if is_digits(rest) { rest.parse().ok() } else { None }
 }
 
-fn is_food_line_syntax(s: &str) -> bool {
-    s.chars().count() == 3
-        && (s.chars().all(|c| matches!(c.to_ascii_lowercase(), 'a'..='h')) || s.chars().all(|c| matches!(c, '1'..='9')))
+fn is_food_line_syntax(s: &str, kaihou: bool) -> bool {
+    let len = s.chars().count();
+    let len_ok = if kaihou { (1..=3).contains(&len) } else { len == 3 };
+    len_ok && (s.chars().all(|c| matches!(c.to_ascii_lowercase(), 'a'..='h')) || s.chars().all(|c| matches!(c, '1'..='9')))
 }
 
-fn is_food_line(s: &str, pokemon_name: &str) -> bool {
-    if !is_food_line_syntax(s) {
+fn is_food_line(s: &str, pokemon_name: &str, kaihou: bool) -> bool {
+    if !is_food_line_syntax(s, kaihou) {
         return false;
     }
     if !s.chars().all(|c| c.is_ascii_digit()) {
@@ -262,19 +263,21 @@ pub fn infer(text: &str, pokemon: &mut BoxPokemon) {
     pokemon.favorite = rest.iter().any(|l| has_any(l, &favorite_words));
 
     let status: Vec<&str> = rest.iter().copied().filter(|l| !has_any(l, &shiny_words) && !has_any(l, &favorite_words)).collect();
-    if let Some(lv) = status.iter().find(|l| is_lv_line(l)).and_then(|l| l.parse::<f64>().ok()) {
+    let lv_line_idx = status.iter().position(|l| is_lv_line(l));
+    if let Some(lv) = lv_line_idx.and_then(|idx| status[idx].parse::<f64>().ok()) {
         pokemon.lv = lv;
     }
     if let Some(lv) = status.iter().find_map(|l| skill_lv_line(l)) {
         pokemon.skill_lv = Some(lv);
     }
 
+    let kaihou = master().pokemon(&pokemon.name).is_some_and(|p| p.kaihou);
     let non_lv: Vec<&str> = status.iter().copied().filter(|l| !is_digits(l) && skill_lv_line(l).is_none()).collect();
     pokemon.food_list = vec![String::new(); 3];
-    if let Some(food) = status.iter().find(|l| is_food_line(l, &pokemon.name)) {
+    if let Some((_, food)) = status.iter().enumerate().find(|(idx, l)| !(kaihou && Some(*idx) == lv_line_idx) && is_food_line(l, &pokemon.name, kaihou)) {
         convert_food_abc(food, pokemon);
     }
-    let other: Vec<&str> = non_lv.iter().copied().filter(|l| !is_food_line_syntax(l)).collect();
+    let other: Vec<&str> = non_lv.iter().copied().filter(|l| !is_food_line_syntax(l, kaihou)).collect();
     pokemon.sub_skill_list = vec![String::new(); 5];
     for (i, line) in other.iter().take(5).enumerate() {
         convert_sub_skill(line, i, pokemon);
@@ -380,6 +383,19 @@ mod tests {
         assert_eq!(p4.food_list[0], master().pokemon("ダークライ").unwrap().food_name_list[0]);
         assert_eq!(p4.food_list[1], master().pokemon("ダークライ").unwrap().food_name_list[7]);
         assert_eq!(p4.food_list[2], master().pokemon("ダークライ").unwrap().food_name_list[1]);
+
+        // かいほうポケモンは短い数字食材を指定でき、かつレベル行を食材として誤認しない
+        let mut p5 = blank();
+        infer("da-kurai\n12", &mut p5);
+        assert_eq!(p5.lv, 12.0);
+        assert_eq!(p5.food_list, vec!["", "", ""]);
+
+        let mut p6 = blank();
+        infer("da-kurai\n50\n12", &mut p6);
+        assert_eq!(p6.lv, 50.0);
+        assert_eq!(p6.food_list[0], master().pokemon("ダークライ").unwrap().food_name_list[0]);
+        assert_eq!(p6.food_list[1], master().pokemon("ダークライ").unwrap().food_name_list[1]);
+        assert_eq!(p6.food_list[2], "");
     }
 
     #[test]

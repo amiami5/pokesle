@@ -154,11 +154,13 @@ pub struct CheckListResult<R> {
     pub rows: Vec<R>,
     /// 未達成の項目で捕獲対象になるポケモン
     pub target_pokemon_list: Vec<String>,
+    /// 厳選対象外やスキルとくい限定の設定に関わらず保持するボックス内最良値
+    pub best_score_map: HashMap<usize, f64>,
 }
 
 impl<R> Default for CheckListResult<R> {
     fn default() -> Self {
-        CheckListResult { rows: Vec::new(), target_pokemon_list: Vec::new() }
+        CheckListResult { rows: Vec::new(), target_pokemon_list: Vec::new(), best_score_map: HashMap::new() }
     }
 }
 
@@ -357,7 +359,7 @@ impl CheckList {
 
         rows.sort_by_key(|x| m.pokemon[x.pokemon].no);
         let target_pokemon_list = rows.iter().filter(|x| !x.checked).map(|x| m.pokemon[x.pokemon].name.clone()).collect();
-        CheckListResult { rows, target_pokemon_list }
+        CheckListResult { rows, target_pokemon_list, best_score_map: HashMap::new() }
     }
 
     fn target_lv_list(&self, border_lv: Option<f64>) -> Vec<u32> {
@@ -376,12 +378,16 @@ impl CheckList {
 
         // 事前整理
         let mut score_map: HashMap<usize, Vec<ScoreEntry>> = HashMap::new();
+        let mut best_score_map: HashMap<usize, f64> = HashMap::new();
         for (i, t) in targets.iter().enumerate() {
             for lv in self.target_lv_list(cfg.border_lv) {
                 for (name, entry) in t.evaluate_result.by_lv.get(&EvalLv::Lv(lv)).map(|x| x.as_slice()).unwrap_or(&[]) {
                     let Some(pokemon) = m.pokemon(name) else { continue };
                     for (index, food) in pokemon.food_list.iter().enumerate() {
                         let Some(&score) = entry.food_num_list.get(index) else { continue };
+                        if score.is_finite() {
+                            best_score_map.entry(food.food).and_modify(|v| *v = v.max(score)).or_insert(score);
+                        }
                         if score == 0.0 {
                             continue;
                         }
@@ -430,7 +436,7 @@ impl CheckList {
 
         let target_pokemon_list =
             rows.iter().filter(|x| !x.checked).flat_map(|x| x.targets.iter().map(|t| m.pokemon[t.pokemon].name.clone())).collect();
-        CheckListResult { rows, target_pokemon_list }
+        CheckListResult { rows, target_pokemon_list, best_score_map }
     }
 
     /// 本家 `skillCheckList`
@@ -442,11 +448,15 @@ impl CheckList {
         let cfg = &self.config.skill;
 
         let mut score_map: HashMap<usize, Vec<ScoreEntry>> = HashMap::new();
+        let mut best_score_map: HashMap<usize, f64> = HashMap::new();
         for (i, t) in targets.iter().enumerate() {
             for lv in self.target_lv_list(cfg.border_lv) {
                 for (name, entry) in t.evaluate_result.by_lv.get(&EvalLv::Lv(lv)).map(|x| x.as_slice()).unwrap_or(&[]) {
                     let Some(pokemon) = m.pokemon(name) else { continue };
                     let Some(skill) = &entry.skill else { continue };
+                    if skill.value.is_finite() {
+                        best_score_map.entry(pokemon.skill).and_modify(|v| *v = v.max(skill.value)).or_insert(skill.value);
+                    }
                     score_map.entry(pokemon.skill).or_default().push(ScoreEntry { index: i, score: skill.value, lv });
                 }
             }
@@ -490,7 +500,7 @@ impl CheckList {
 
         let target_pokemon_list =
             rows.iter().filter(|x| !x.checked).flat_map(|x| x.targets.iter().map(|t| m.pokemon[t.pokemon].name.clone())).collect();
-        CheckListResult { rows, target_pokemon_list }
+        CheckListResult { rows, target_pokemon_list, best_score_map }
     }
 
     /// 本家 `getChecked`。1匹分の該当項目(食材 → スキル → ポケモンの順)
