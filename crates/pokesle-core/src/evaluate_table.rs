@@ -213,7 +213,34 @@ struct EvalCombo {
     weights: Vec<Weight>,
 }
 
+fn eval_natures_for_pokemon(pokemon: Option<&Pokemon>) -> (Vec<Option<usize>>, f64) {
+    let m = master();
+    if let Some(p) = pokemon {
+        if p.no == 151
+            && let Some(idx) = m.natures.iter().position(|n| n.name == "きまぐれ")
+        {
+            return (vec![Some(idx)], 1.0);
+        }
+        if p.no == 491
+            && let Some(idx) = m.natures.iter().position(|n| n.name == "てれや")
+        {
+            return (vec![Some(idx)], 1.0);
+        }
+    }
+    let mut nature_list: Vec<Option<usize>> =
+        m.natures.iter().enumerate().filter(|(_, n)| n.good.is_some()).map(|(i, _)| Some(i)).collect();
+    nature_list.push(None);
+    (nature_list, m.natures.len() as f64)
+}
+
 fn prepare_eval_combos(combinations: &[SubSkillCombination]) -> (Vec<EvalCombo>, Vec<Option<usize>>, f64) {
+    prepare_eval_combos_for_pokemon(combinations, None)
+}
+
+fn prepare_eval_combos_for_pokemon(
+    combinations: &[SubSkillCombination],
+    pokemon: Option<&Pokemon>,
+) -> (Vec<EvalCombo>, Vec<Option<usize>>, f64) {
     let m = master();
     let id_to_pos = |id: u32| m.sub_skills.iter().position(|s| s.id == id);
     let combos: Vec<EvalCombo> = combinations
@@ -230,10 +257,8 @@ fn prepare_eval_combos(combinations: &[SubSkillCombination]) -> (Vec<EvalCombo>,
                 .collect(),
         })
         .collect();
-    let mut nature_list: Vec<Option<usize>> =
-        m.natures.iter().enumerate().filter(|(_, n)| n.good.is_some()).map(|(i, _)| Some(i)).collect();
-    nature_list.push(None);
-    let total_weight = combos.iter().fold(0.0, |a, c| a + c.weights.iter().fold(0.0, |a, x| a + x.weight)) * m.natures.len() as f64;
+    let (nature_list, nature_weight_sum) = eval_natures_for_pokemon(pokemon);
+    let total_weight = combos.iter().fold(0.0, |a, c| a + c.weights.iter().fold(0.0, |a, x| a + x.weight)) * nature_weight_sum;
     (combos, nature_list, total_weight)
 }
 
@@ -865,7 +890,7 @@ pub fn build_kaihou_overlay(config: &Config, box_list: &[BoxPokemon], table: &Ev
                     &fallback
                 }
             };
-            let (combos, nature_list, total_weight) = prepare_eval_combos(raw_combos);
+            let (combos, nature_list, total_weight) = prepare_eval_combos_for_pokemon(raw_combos, Some(pokemon));
             let ctx = EvalContext {
                 combos: &combos,
                 nature_list: &nature_list,
@@ -1065,5 +1090,21 @@ mod tests {
             let by_lv2 = &t2.pokemon[name];
             assert_eq!(by_lv1, by_lv2, "進化先 {name} の結果が並列実行間で不一致");
         }
+    }
+
+    #[test]
+    fn kaihou_eval_uses_fixed_nature_only() {
+        let m = master();
+        let mew = m.pokemon("ミュウ(ゆびをふる)").unwrap();
+        let (mew_natures, mew_w) = eval_natures_for_pokemon(Some(mew));
+        assert_eq!(mew_w, 1.0);
+        assert_eq!(mew_natures.len(), 1);
+        assert_eq!(m.natures[mew_natures[0].unwrap()].name, "きまぐれ");
+
+        let darkrai = m.pokemon("ダークライ").unwrap();
+        let (darkrai_natures, darkrai_w) = eval_natures_for_pokemon(Some(darkrai));
+        assert_eq!(darkrai_w, 1.0);
+        assert_eq!(darkrai_natures.len(), 1);
+        assert_eq!(m.natures[darkrai_natures[0].unwrap()].name, "てれや");
     }
 }

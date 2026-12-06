@@ -1,7 +1,7 @@
 //! 育成に必要なアメ・ゆめのかけら(本家 `data/exp.ts` の `calcRequireInfo`)
 //!
-//! 計算結果を一致させるため、本家の仕様もそのまま再現している:
-//! - 所持アメは `candy.bag[種ポケモン名]` を見る(アメ名ではない)。未設定なら比較は常に偽
+//! 計算結果を一致させるため、本家の仕様に合わせている:
+//! - 所持アメは `candy.bag[アメ名]` (`info.candy_name`) を見る(未設定なら 0)
 //! - 最適ブーストの探索ではポケモンごとの経験値倍率を掛けない
 
 use crate::config::CandyConfig;
@@ -70,7 +70,7 @@ pub fn calc_require_info(pokemon: &BoxPokemon, nature: Option<&Nature>, candy: &
     let candy_exp99 = pick(30.0, 21.0, 25.0);
 
     let bm = candy.boost_multiply;
-    let bag = info.seed.as_ref().and_then(|s| candy.bag.get(s).copied());
+    let available_candy = candy.bag.get(&info.candy_name).copied().unwrap_or(0.0);
 
     // アメのEXPが変わる区間のすべてをブーストするパターンから、すべてブーストしないパターンまで走査
     let mut min_boost_candy_num = 0.0;
@@ -106,18 +106,17 @@ pub fn calc_require_info(pokemon: &BoxPokemon, nature: Option<&Nature>, candy: &
 
         match tmp_min_boost_candy_num {
             None => {
-                if bag.is_some_and(|b| use_candy > b) {
+                if use_candy > available_candy {
                     // 最小ブースト数: 足りない分を補えるだけ、もしくは必要アメ数/倍率の小さい方
-                    let b = bag.unwrap_or(0.0);
-                    tmp_min_boost_candy_num = Some(js::min(js::min(((use_candy - b) / (bm - 1.0)).ceil(), (use_candy / bm).ceil()), b));
+                    tmp_min_boost_candy_num = Some(js::min(js::min(((use_candy - available_candy) / (bm - 1.0)).ceil(), (use_candy / bm).ceil()), available_candy));
                 } else {
-                    result.best_boost_candy_num = None;
+                    result.best_boost_candy_num = Some(0.0);
                     result.best_normal_candy_num = Some(use_candy);
                     break;
                 }
             }
             Some(tmp_min) => {
-                if bag.is_some_and(|b| use_candy <= b) {
+                if use_candy <= available_candy {
                     result.best_boost_candy_num = Some(tmp_min);
                     result.best_normal_candy_num = Some(use_candy - tmp_min);
                     min_boost_candy_num = tmp_min;
@@ -129,7 +128,8 @@ pub fn calc_require_info(pokemon: &BoxPokemon, nature: Option<&Nature>, candy: &
         }
     }
 
-    let can_min_boost = truthy(result.best_boost_candy_num) && truthy(result.best_normal_candy_num);
+    // 通常のみ・ブーストのみの0個も、有効な最適計算結果として保持する。
+    let can_min_boost = result.best_boost_candy_num.is_some() && result.best_normal_candy_num.is_some();
     if can_min_boost {
         result.best_boost_candy_shard = Some(0.0);
         result.best_normal_candy_shard = Some(0.0);
@@ -209,5 +209,24 @@ mod tests {
         assert!(boost > 0.0 && normal > 0.0);
         assert!(boost + normal <= 900.0);
         assert!(boost * 2.0 + normal >= 1080.0);
+    }
+
+    #[test]
+    fn best_boost_uses_candy_name_and_keeps_zero_boost() {
+        let mut candy = crate::config::Config::default_config().candy;
+        candy.boost_multiply = 2.0;
+        candy.boost_shard = 5.0;
+        // リーフィアの種ポケモンはイーブイ、アメ名もイーブイ。通常のみで足りる場合は best_boost_candy_num == Some(0.0)
+        candy.bag.insert("イーブイ".into(), 500.0);
+        let p = BoxPokemon {
+            name: "リーフィア".into(),
+            lv: 20.0,
+            training: Some(25.0),
+            nature: "まじめ".into(),
+            ..Default::default()
+        };
+        let r = calc_require_info(&p, None, &candy);
+        assert_eq!(r.best_boost_candy_num, Some(0.0));
+        assert!(r.best_normal_candy_num.is_some_and(|n| n > 0.0 && n <= 500.0));
     }
 }

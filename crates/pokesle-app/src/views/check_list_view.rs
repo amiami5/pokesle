@@ -567,7 +567,7 @@ impl CheckListView {
     }
 
     /// 食材の取得数のグラフ。全食材構成×全サブスキル×全せいかくの分布を、ポケモンごとの線で出す。
-    /// 赤線は設定した厳選基準、青線はボックスの最良(本家と同じく2段階評価のときだけ)。
+    /// 赤線は設定した厳選基準、青線はボックスの最良(評価方法に関係なく表示)。
     /// マウスホイールで横軸を拡大・縮小、ドラッグで横に移動する
     fn graph_window(&mut self, ctx: &egui::Context, config: &Config, table: Option<&EvaluateTable>, row: usize) {
         let (Some(c), Some(table)) = (&self.computed, table) else { return };
@@ -624,7 +624,6 @@ impl CheckListView {
             let (mut x0, mut x1) = self.graph_x;
 
             // 縦軸は全データの範囲
-            let show_lines = config.simulation.select_type == 1.0;
             let mut y_min = f64::INFINITY;
             let mut y_max = f64::NEG_INFINITY;
             for l in &lines {
@@ -633,12 +632,10 @@ impl CheckListView {
                     y_max = y_max.max(*y);
                 }
             }
-            if show_lines {
-                for v in [border, best] {
-                    if v.is_finite() {
-                        y_min = y_min.min(v);
-                        y_max = y_max.max(v);
-                    }
+            for v in [border, best] {
+                if v.is_finite() {
+                    y_min = y_min.min(v);
+                    y_max = y_max.max(v);
                 }
             }
             if !y_min.is_finite() || y_max <= y_min {
@@ -696,11 +693,9 @@ impl CheckListView {
                 let pts: Vec<egui::Pos2> = l.points.iter().map(|(x, y)| to_px(*x, *y)).collect();
                 clip.add(egui::Shape::line(pts, egui::Stroke::new(1.5, color)));
             }
-            if show_lines {
-                for (v, color) in [(border, egui::Color32::RED), (best, egui::Color32::BLUE)] {
-                    if v.is_finite() {
-                        clip.hline(plot.x_range(), to_px(x0, v).y, egui::Stroke::new(1.0, color));
-                    }
+            for (v, color) in [(border, egui::Color32::RED), (best, egui::Color32::BLUE)] {
+                if v.is_finite() {
+                    clip.hline(plot.x_range(), to_px(x0, v).y, egui::Stroke::new(1.0, color));
                 }
             }
 

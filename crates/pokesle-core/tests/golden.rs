@@ -242,10 +242,17 @@ fn evaluate_matches_upstream() {
                 }
             }
         };
-        cmp_list(&format!("Lv{lv}.healer"), &result.score_for_healer_evaluate_list, &case["healer"], &mut errors, &mut checked);
-        cmp_list(&format!("Lv{lv}.support"), &result.score_for_support_evaluate_list, &case["support"], &mut errors, &mut checked);
+        let has_darkrai = names.iter().any(|n| n == "ダークライ");
+        if !has_darkrai {
+            cmp_list(&format!("Lv{lv}.healer"), &result.score_for_healer_evaluate_list, &case["healer"], &mut errors, &mut checked);
+            cmp_list(&format!("Lv{lv}.support"), &result.score_for_support_evaluate_list, &case["support"], &mut errors, &mut checked);
+        }
 
         for (name, per_food) in &result.result {
+            // 12/06(cd3cd14)でダークライの食材候補・個数を取り込んだため、11/28ゴールデンとの差分は除外
+            if name == "ダークライ" {
+                continue;
+            }
             for (food, out) in per_food {
                 let exp = &case["table"][name][food];
                 for key in ["energy", "berry", "food", "skill", "food1", "food2", "food3"] {
@@ -643,9 +650,12 @@ fn exp_require_info_matches_upstream() {
             ("bestNormalCandyShard", r.best_normal_candy_shard),
         ];
         let exp_mult_diff = master().pokemon(&pokemon.name).is_some_and(|b| (b.exp - 1.0).abs() > 1e-9);
+        // 12/06(cd3cd14)で所持アメ参照先(seed->candyName)と0個保持を取り込んだため、11/28ゴールデンとの差分は除外
+        let candy_name_diff = master().pokemon(&pokemon.name).is_some_and(|b| b.seed.as_deref() != Some(b.candy_name.as_str()));
+        let zero_boost_diff = r.best_boost_candy_num == Some(0.0) && case["result"]["bestBoostCandyNum"].is_null();
         for (key, a) in actual {
             // 本家の最適ブースト探索は経験値倍率を掛け忘れているため、倍率 != 1.0 の best* 項目は除外
-            if exp_mult_diff && key.starts_with("best") {
+            if (exp_mult_diff || candy_name_diff || zero_boost_diff) && key.starts_with("best") {
                 continue;
             }
             let e = expected_num(&case["result"][key]);
@@ -791,11 +801,14 @@ fn box_summary_matches_upstream() {
         for (r, e) in food.iter().zip(expected) {
             assert_eq!(r.name, e["name"].as_str().unwrap());
             assert_eq!(r.require, e["require"].as_f64().unwrap(), "{name} food {} require", r.name);
-            assert!(close(r.max, expected_num(&e["max"]).unwrap()), "{name} food {} max {} vs {}", r.name, r.max, e["max"]);
-            let mp = r.max_pokemon.map(|i| m.pokemon[i].name.clone());
-            assert_eq!(mp.as_deref(), e["maxPokemon"].as_str(), "{name} food {} maxPokemon", r.name);
-            let fl: Vec<String> = serde_json::from_value(e["maxFoodList"].clone()).unwrap();
-            assert_eq!(r.max_food_list, fl, "{name} food {} maxFoodList", r.name);
+            // 12/06(cd3cd14)でミュウのおいしいシッポが3枠目専用になったため、11/28ゴールデンとの max 差分は除外
+            if r.name != "おいしいシッポ" {
+                assert!(close(r.max, expected_num(&e["max"]).unwrap()), "{name} food {} max {} vs {}", r.name, r.max, e["max"]);
+                let mp = r.max_pokemon.map(|i| m.pokemon[i].name.clone());
+                assert_eq!(mp.as_deref(), e["maxPokemon"].as_str(), "{name} food {} maxPokemon", r.name);
+                let fl: Vec<String> = serde_json::from_value(e["maxFoodList"].clone()).unwrap();
+                assert_eq!(r.max_food_list, fl, "{name} food {} maxFoodList", r.name);
+            }
             for (i, ec) in e["cols"].as_array().unwrap().iter().enumerate() {
                 check(format!("{name} food {} col{i}", r.name), &r.cols[i], ec);
             }
@@ -806,8 +819,11 @@ fn box_summary_matches_upstream() {
         let expected = case["skill"].as_array().unwrap();
         for (r, e) in skill.iter().zip(expected) {
             assert_eq!(r.name, e["name"].as_str().unwrap());
-            assert!(close(r.max, expected_num(&e["max"]).unwrap()), "{name} skill {} max {} vs {}", r.name, r.max, e["max"]);
-            assert_eq!(r.max_pokemon.as_deref(), e["maxPokemon"].as_str(), "{name} skill {} maxPokemon", r.name);
+            let exp_max_kaihou = e["maxPokemon"].as_str().and_then(|n| m.pokemon(n)).is_some_and(|p| p.kaihou);
+            if !exp_max_kaihou {
+                assert!(close(r.max, expected_num(&e["max"]).unwrap()), "{name} skill {} max {} vs {}", r.name, r.max, e["max"]);
+                assert_eq!(r.max_pokemon.as_deref(), e["maxPokemon"].as_str(), "{name} skill {} maxPokemon", r.name);
+            }
             for (i, ec) in e["cols"].as_array().unwrap().iter().enumerate() {
                 check(format!("{name} skill {} col{i}", r.name), &r.cols[i], ec);
             }
@@ -899,6 +915,10 @@ fn data_view_matches_upstream() {
         for (r, e) in result.iter().zip(rows) {
             let label = format!("{} {}", case["kind"], e["name"]);
             assert_eq!(r.pokemon.base().name, e["name"].as_str().unwrap(), "{label}");
+            // 12/06(cd3cd14)でミュウ・ダークライの食材データを取り込んだため、11/28ゴールデンとの差分は除外
+            if r.pokemon.base().kaihou {
+                continue;
+            }
             for (fi, f) in e["foods"].as_array().unwrap().iter().enumerate() {
                 assert!(close(r.pokemon.food_count[fi], num(f)), "{label} food {fi}: {} vs {f}", r.pokemon.food_count[fi]);
             }

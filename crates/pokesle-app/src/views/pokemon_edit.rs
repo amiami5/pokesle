@@ -63,6 +63,7 @@ pub enum EditResult {
 
 fn empty_pokemon() -> BoxPokemon {
     BoxPokemon {
+        lv: 1.0,
         food_list: vec![String::new(); 3],
         sub_skill_list: vec![String::new(); 5],
         ..Default::default()
@@ -956,6 +957,7 @@ mod tests {
     #[test]
     fn new_edit_requires_nature_before_assist_enter_can_save() {
         let mut edit = PokemonEdit::new(None, None);
+        assert_eq!(edit.pokemon.lv, 1.0);
         assert!(box_io::check(&edit.pokemon).is_err());
 
         // サブスキル5個目まで入力した段階では、せいかく未入力のため保存可能にならない
@@ -969,6 +971,7 @@ mod tests {
 
         // リセット後は再び未完了状態に戻る
         edit.reset();
+        assert_eq!(edit.pokemon.lv, 1.0);
         assert!(box_io::check(&edit.pokemon).is_err());
     }
 }
