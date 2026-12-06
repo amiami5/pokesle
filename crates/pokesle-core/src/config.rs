@@ -28,12 +28,28 @@ fn set_worker_num(value: &mut Value, n: f64) {
     }
 }
 
-/// 本家の初期設定(JSON)
+/// 本家の初期設定(JSON) + 本アプリ独自の永続設定キー
 pub fn default_config_value() -> Value {
     let mut value: Value = serde_json::from_str(DEFAULT_CONFIG_JSON).expect("default-config.json の読み込みに失敗しました");
     // 本家は固定値(4)だが、このアプリでは実行する PC の論理CPU数を初期値にする
     if let Ok(n) = std::thread::available_parallelism() {
         set_worker_num(&mut value, n.get().min(64) as f64);
+    }
+    // merge_object は base に存在するキーのみ残すため、独自拡張キーの初期値をここで補う
+    if let Some(sim) = value.get_mut("simulation").and_then(|v| v.as_object_mut()) {
+        sim.entry("fixIncludeCurrent").or_insert(Value::Bool(false));
+    }
+    if let Some(ts) = value.get_mut("teamSimulation").and_then(|v| v.as_object_mut()) {
+        ts.entry("sortByEnergy").or_insert(Value::Bool(false));
+        if let Some(req) = ts.get_mut("require").and_then(|v| v.as_object_mut()) {
+            req.entry("healer").or_insert(Value::Bool(false));
+        }
+        if let Some(res) = ts.get_mut("result").and_then(|v| v.as_object_mut()) {
+            res.entry("sortByEnergy").or_insert(Value::Bool(false));
+        }
+    }
+    if let Some(pl) = value.get_mut("pokemonList").and_then(|v| v.as_object_mut()) {
+        pl.entry("candyBoostIncludeNormal").or_insert(Value::Bool(false));
     }
     value
 }
@@ -980,5 +996,25 @@ mod tests {
         let dumped = cfg.to_value();
         let reloaded = Config::from_saved(&dumped).unwrap();
         assert_eq!(reloaded.simulation.field_bonus(), 75.0);
+    }
+
+    #[test]
+    fn custom_team_require_and_extension_keys_persist_across_reload() {
+        let mut cfg = Config::default_config();
+        cfg.team_simulation.require.healer = true;
+        cfg.team_simulation.require.day_help_rate = 120.0;
+        cfg.team_simulation.require.specialty_num.insert("スキル".into(), 1.0);
+        cfg.team_simulation.require.type_num.insert("でんき".into(), 1.0);
+        cfg.team_simulation.sort_by_energy = true;
+        cfg.simulation.fix_include_current = true;
+
+        let dumped = cfg.to_value();
+        let reloaded = Config::from_saved(&dumped).unwrap();
+        assert!(reloaded.team_simulation.require.healer);
+        assert_eq!(reloaded.team_simulation.require.day_help_rate, 120.0);
+        assert_eq!(reloaded.team_simulation.require.specialty_num.get("スキル").copied(), Some(1.0));
+        assert_eq!(reloaded.team_simulation.require.type_num.get("でんき").copied(), Some(1.0));
+        assert!(reloaded.team_simulation.sort_by_energy);
+        assert!(reloaded.simulation.fix_include_current);
     }
 }
