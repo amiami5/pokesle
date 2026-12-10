@@ -228,6 +228,10 @@ impl PokemonSimulator {
         self.day_length
     }
 
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
     pub fn night_length(&self) -> f64 {
         self.night_length
     }
@@ -886,6 +890,7 @@ impl PokemonSimulator {
         // スキルエナジー/日
         pokemon.skill_energy = 0.0;
         pokemon.shard = 0.0;
+        pokemon.cooking_chance_effect = 0.0;
         pokemon.skill_energy_map.clear();
         let mut total_cooking_power_up_effect = 0.0;
         let event_berry_burst = self.config.simulation.event_bonus.skill.berry_burst;
@@ -1030,14 +1035,21 @@ impl PokemonSimulator {
                         }
                     }
                 },
-                SkillKind::HelpSupportS | SkillKind::HelpBoost => match self.mode {
+                SkillKind::HelpSupportS | SkillKind::HelpCoverS | SkillKind::HelpBoost => match self.mode {
                     Mode::Select => {
                         let v = if skill.kind == SkillKind::HelpBoost { ev(|e| e.max) * 5.0 } else { ev(|e| e.value) };
                         energy_per_skill = opt.score_for_support_evaluate.unwrap_or(f64::NAN) * v;
+                        if skill.kind == SkillKind::HelpCoverS {
+                            energy_per_skill += self.select_skill_energy(skill, skill_lv_index);
+                        }
                     }
-                    Mode::About => {}
+                    Mode::About => {
+                        if skill.kind == SkillKind::HelpCoverS {
+                            energy_per_skill = self.select_skill_energy(skill, skill_lv_index);
+                        }
+                    }
                     Mode::Team => {
-                        let help_count = if skill.kind == SkillKind::HelpSupportS {
+                        let help_count = if matches!(skill.kind, SkillKind::HelpSupportS | SkillKind::HelpCoverS) {
                             ev(|e| e.value) / 5.0
                         } else {
                             let idx = opt.help_boost_count.unwrap_or(f64::NAN) - 1.0;

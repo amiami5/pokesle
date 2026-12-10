@@ -75,7 +75,7 @@ export function parseHistory(vuePath) {
   const result = { senden: [], entries: [] };
   let pending = null;
   for (const n of page.children) {
-    if (n.tag === 'div' && n.attrs.class === 'senden') {
+    if ((n.tag === 'div' && n.attrs.class === 'senden') || n.tag === 'BaseAlert') {
       // 本文(リンク集の div を含む)
       result.senden = segments(n.children.flatMap((c) => (c.tag === 'div' ? c.children : [c])));
     } else if (n.tag === 'HistoryItem') {

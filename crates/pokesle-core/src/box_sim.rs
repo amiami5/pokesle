@@ -539,13 +539,13 @@ impl BoxSimulator {
                             let sum = others(&berry_energy_top5, 4).iter().fold(0.0, |a, x| a + x.berry_energy);
                             s += sum * p.burst_bonus;
                         }
-                        Iyashinohadou | HelpSupportS | HelpBoost => {
+                        Iyashinohadou | HelpSupportS | HelpCoverS | HelpBoost => {
                             let mut l = others(&pickup_top, 4);
                             l.push(p.clone());
                             let sum = l.iter().fold(0.0, |a, x| a + x.pickup_energy_per_help);
                             let help_num = match skill.kind {
                                 HelpBoost => ev(|e| e.max),
-                                HelpSupportS => ev(|e| e.value) / 5.0,
+                                HelpSupportS | HelpCoverS => ev(|e| e.value) / 5.0,
                                 _ => ev(|e| e.help2) * 2.0 / 5.0,
                             };
                             s += sum * help_num;

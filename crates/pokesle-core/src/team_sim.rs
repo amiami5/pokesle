@@ -478,29 +478,38 @@ impl<'a> TeamEvalEnv<'a> {
         self.help_rate.calc_team_heal(&mut self.pool, members, None);
 
         let mut base_spd = [0.0_f64; 5];
-        let mut togedemaru = [0usize; 5];
-        let mut togedemaru_len = 0usize;
         for (k, &i) in members.iter().enumerate() {
             base_spd[k] = self.simulator.calc_skill_per_day(&self.pool[i]);
-            if self.pool[i].skill().kind == SkillKind::Hoppesurisuri {
-                togedemaru[togedemaru_len] = k;
-                togedemaru_len += 1;
+        }
+        let mut reactivate_sources: Vec<(usize, f64, f64)> = Vec::new();
+        let skill_rate_map = &self.simulator.config().simulation.skill_rate;
+        for (k, &i) in members.iter().enumerate() {
+            let p = &self.pool[i];
+            for sw in &p.skill_weight_list {
+                let skill = sw.skill();
+                let lv = sw.skill_lv.unwrap_or(p.fixed_skill_lv).min(skill.max_lv() as f64);
+                if lv >= 1.0
+                    && let Some(trials) = skill.reactivate_trials.as_ref().and_then(|v| v.get(lv as usize - 1)).copied()
+                    && trials != 0.0
+                {
+                    let weight = sw.weight * skill_rate_map.get(&skill.name).copied().unwrap_or(1.0);
+                    reactivate_sources.push((k, trials, weight));
+                }
             }
         }
         let mut total_spd = base_spd;
-        if togedemaru_len > 0 {
+        if !reactivate_sources.is_empty() && mlen > 1 {
+            let select_rate = 1.0 / (mlen as f64 - 1.0);
             for _ in 0..10 {
                 let mut next = base_spd;
-                for &e in &togedemaru[..togedemaru_len] {
+                for &(e, trials, weight) in &reactivate_sources {
                     let executor_spd = total_spd[e];
-                    let select_rate = 1.0 / (mlen as f64 - 1.0);
-                    let power = self.pool[members[e]].fixed_skill_lv + 1.0;
                     for t in 0..mlen {
                         if e == t {
                             continue;
                         }
-                        let reactivate = 1.0 - (1.0 - self.pool[members[t]].skill_rate).powf(power);
-                        next[t] += executor_spd * select_rate * reactivate;
+                        let reactivate = 1.0 - (1.0 - self.pool[members[t]].skill_rate).powf(trials);
+                        next[t] += executor_spd * weight * select_rate * reactivate;
                     }
                 }
                 let diff = js::max_of((0..mlen).map(|k| (next[k] - total_spd[k]).abs()));
@@ -2219,5 +2228,57 @@ mod tests {
 
         assert!(by_score.team_list[0].score > by_energy.team_list[0].score);
         assert!(by_energy.team_list[0].energy > by_score.team_list[0].energy);
+    }
+
+    #[test]
+    fn help_cover_and_cheek_rub_reactivate_chain_in_team() {
+        let m = master();
+        let cover = m.skill("おてつだいカバーS").expect("おてつだいカバーS");
+        assert_eq!(cover.kind, SkillKind::HelpCoverS);
+        assert_eq!(cover.reactivate_trials.as_deref(), Some(&[1.0, 2.0, 2.0, 3.0, 4.0, 5.0, 6.0][..]));
+        assert!(cover.evaluate_energy.is_some());
+
+        let mut config = Config::default_config();
+        config.simulation.bag_over_operation = false;
+        config.simulation.fix = false;
+        config.team_simulation.max_rank_berry = 10.0;
+        config.team_simulation.max_rank_food = 0.0;
+        config.team_simulation.max_rank_all = 0.0;
+        config.team_simulation.max_rank_not_support = 0.0;
+        config.team_simulation.result_num = 1.0;
+
+        let req = TeamSimulationRequest {
+            target_day: Some(0.0),
+            until_sunday: false,
+            target_hour: 24.0,
+            initial_cooking_change: 0.0,
+            initial_cooking_power_up: 0.0,
+            before_energy: 0.0,
+        };
+
+        let mut arcanine = simple_box(0, "ウインディ(ヒスイのすがた)", 50.0, "げきからハーブ");
+        arcanine.skill_lv = Some(7.0);
+        let mut togedemaru = simple_box(1, "トゲデマル", 50.0, "モーモーミルク");
+        togedemaru.skill_lv = Some(6.0);
+        let box_list = vec![
+            arcanine,
+            togedemaru,
+            simple_box(2, "ライチュウ", 50.0, "とくせんリンゴ"),
+            simple_box(3, "バクフーン", 50.0, "あったかジンジャー"),
+            simple_box(4, "メガニウム", 50.0, "リラックスカカオ"),
+        ];
+
+        let res = run_team_simulation(&config, &box_list, None, &req, &|_| {}).unwrap();
+        assert_eq!(res.team_list.len(), 1);
+        // ウインディ(ヒスイのすがた)とトゲデマルの相互追加発動により、ライチュウのスキル発動回数が増加している
+        let raichu = res.team_list[0]
+            .pokemon_list
+            .iter()
+            .find_map(|m| match m {
+                TeamMember::Pokemon { pokemon, .. } if pokemon.base().name == "ライチュウ" => Some(pokemon),
+                _ => None,
+            })
+            .expect("ライチュウ");
+        assert!(raichu.skill_per_day > 0.0);
     }
 }

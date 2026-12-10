@@ -749,7 +749,7 @@ fn energy_table(ui: &mut egui::Ui, config: &Config, base: &Pokemon, c: &Computed
                 parts.push(s);
             }
             "げんきチャージS" => parts.push("げんき回復量で計算済み".into()),
-            "おてつだいサポートS" | "いやしのはどう(げんきエールS)" | "おてつだいブースト" =>
+            "おてつだいサポートS" | "おてつだいカバーS" | "いやしのはどう(げんきエールS)" | "おてつだいブースト" =>
             {
                 let times = match sk.name.as_str() {
                     "おてつだいブースト" => format!("× {} × 5", v(e.max)),

@@ -36,7 +36,6 @@
  "genkiSimulationDiffMax": null,
  "pokemonList": {
   "memo": false,
-  "sleepTime": false,
   "selectDetail": false,
   "selectEnergy": false,
   "evaluateList": 2,
@@ -46,6 +45,7 @@
   "simulatedInfo": false,
   "fixScore": false,
   "candy": false,
+  "candyBoostIncludeNormal": false,
   "pageUnit": 50,
   "cleaning": {
    "shinyLock": true,
@@ -82,6 +82,7 @@
   "gs": {
    "url": null,
    "autoExport": true,
+   "syncConfig": true,
    "sheet": "シート1"
   }
  },
@@ -577,6 +578,7 @@
    "きのみジュース(げんきオールS)": 0,
    "いやしのはどう(げんきエールS)": 0,
    "おてつだいサポートS": 0,
+   "おてつだいカバーS": 0,
    "おてつだいブースト": 0,
    "りゅうせいぐん(きのみバースト)": 0,
    "ゆびをふる": 0,
@@ -615,6 +617,7 @@
    "きのみジュース(げんきオールS)": 1,
    "いやしのはどう(げんきエールS)": 1,
    "おてつだいサポートS": 1,
+   "おてつだいカバーS": 1,
    "おてつだいブースト": 1,
    "りゅうせいぐん(きのみバースト)": 1,
    "ゆびをふる": 1,
@@ -699,6 +702,18 @@
  },
  "foodUnlimited": false,
  "selectEvaluate": {
+  "specialPokemonFoodList": {
+   "ミュウ": [
+    "ふといながねぎ",
+    "ふといながねぎ",
+    "ふといながねぎ"
+   ],
+   "ダークライ": [
+    "マメミート",
+    "マメミート",
+    "マメミート"
+   ]
+  },
   "shardEnergyRate": 50,
   "shardEnergy": 10,
   "shardBonus": 50,
@@ -746,6 +761,7 @@
    "きのみジュース(げんきオールS)": 0,
    "いやしのはどう(げんきエールS)": 0,
    "おてつだいサポートS": 0,
+   "おてつだいカバーS": 0,
    "おてつだいブースト": 0,
    "りゅうせいぐん(きのみバースト)": 0,
    "ゆびをふる": 0,
@@ -832,6 +848,15 @@
     null
    ],
    "ものまね(スキルコピー)": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "おてつだいカバーS": [
     null,
     null,
     null,
@@ -1111,7 +1136,9 @@
      "マンキー": false,
      "オコリザル": false,
      "ガーディ": false,
+     "ガーディ(ヒスイのすがた)": false,
      "ウインディ": false,
+     "ウインディ(ヒスイのすがた)": false,
      "マダツボミ": false,
      "ウツドン": false,
      "ウツボット": false,
@@ -1392,6 +1419,7 @@
      "きのみジュース(げんきオールS)": true,
      "いやしのはどう(げんきエールS)": true,
      "おてつだいサポートS": true,
+     "おてつだいカバーS": true,
      "おてつだいブースト": true,
      "りゅうせいぐん(きのみバースト)": true,
      "ゆびをふる": true,
@@ -1419,16 +1447,28 @@
   }
  },
  "tmpEvaluate": {
+  "specialPokemonFoodList": {
+   "ミュウ": [
+    "ふといながねぎ",
+    "ふといながねぎ",
+    "ふといながねぎ"
+   ],
+   "ダークライ": [
+    "マメミート",
+    "マメミート",
+    "マメミート"
+   ]
+  },
   "shardEnergyRate": 50,
   "shardEnergy": 10,
   "shardBonus": 50,
   "silverSeed": {
-   "スキルレベルアップS": false,
-   "最大所持数アップM": false,
-   "スキル確率アップS": false,
-   "食材確率アップS": false,
-   "おてつだいスピードS": false,
-   "最大所持数アップS": false
+   "スキルレベルアップS": true,
+   "最大所持数アップM": true,
+   "スキル確率アップS": true,
+   "食材確率アップS": true,
+   "おてつだいスピードS": true,
+   "最大所持数アップS": true
   },
   "helpBonus": 20,
   "teamHelpBonus": 1,
@@ -1466,6 +1506,7 @@
    "きのみジュース(げんきオールS)": 0,
    "いやしのはどう(げんきエールS)": 0,
    "おてつだいサポートS": 0,
+   "おてつだいカバーS": 0,
    "おてつだいブースト": 0,
    "りゅうせいぐん(きのみバースト)": 0,
    "ゆびをふる": 0,
@@ -1552,6 +1593,15 @@
     null
    ],
    "ものまね(スキルコピー)": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "おてつだいカバーS": [
     null,
     null,
     null,
