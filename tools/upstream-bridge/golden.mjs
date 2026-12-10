@@ -299,14 +299,34 @@ const smallRank = (c) => {
 };
 const teamCases = [
   { name: 'week', config: variant(smallRank), req: { targetDay: -1, targetHour: 24, initialCookingChange: 0, initialCookingPowerUp: 0, beforeEnergy: 0 } },
+  {
+    name: 'no_skill_copy',
+    config: variant(smallRank),
+    req: { targetDay: -1, targetHour: 24, initialCookingChange: 0, initialCookingPowerUp: 0, beforeEnergy: 0 },
+    box: tBox
+      .filter((b) => !['へんしん(スキルコピー)', 'ものまね(スキルコピー)'].includes(Pokemon.map[b.name].skill.name))
+      .map((b, i) => ({ ...clone(b), index: i })),
+  },
   { name: 'sunday_half', config: variant((c) => { smallRank(c); c.simulation.cookingType = 'サラダ'; }), req: { targetDay: 6, targetHour: 12, initialCookingChange: 20, initialCookingPowerUp: 10, beforeEnergy: 50000 } },
   { name: 'cooking_all', config: variant((c) => { smallRank(c); c.simulation.cookingType = ''; }), req: { targetDay: -1, targetHour: 24, initialCookingChange: 0, initialCookingPowerUp: 0, beforeEnergy: 0 } },
   { name: 'wed_nightcap_req', config: variant((c) => { smallRank(c); c.teamSimulation.nightCapPikachu = 12; c.teamSimulation.require.typeNum['フェアリー'] = 1; c.simulation.remainFoodMode = 1; c.simulation.remainFoodRate = 0.5; }), req: { targetDay: 2, targetHour: 24, initialCookingChange: 0, initialCookingPowerUp: 0, beforeEnergy: 0 } },
   { name: 'fixed_genkifull', config: variant((c) => { smallRank(c); c.simulation.genkiFull = true; c.foodUnlimited = true; c.simulation.cookingType = 'デザート'; }), req: { targetDay: -1, targetHour: 24, initialCookingChange: 0, initialCookingPowerUp: 0, beforeEnergy: 0 }, fix: [36, 37] },
 ];
+const mapTeamResult = (r) => ({
+  score: r.score,
+  energy: r.energy,
+  rawEnergy: r.rawEnergy,
+  skillShard: r.skillShard,
+  bonusShard: r.bonusShard,
+  remainFoodEnergy: r.remainFoodEnergy,
+  members: r.pokemonList.map((p) => ({ name: p.base.name, boxIndex: p.box?.index ?? null, bagOverOperation: !!p.bagOverOperation, skillPerDay: p.skillPerDay ?? null, energyPerDay: p.energyPerDay ?? null })),
+  cookingList: r.cookingList.map((c) => ({ name: c.cooking.name, energy: c.energy, potSize: c.potSize })),
+  foodNum: r.foodNum,
+  cookingPowerUpEffectList: r.cookingPowerUpEffectList,
+});
 const teamOut = [];
 for (const tc of teamCases) {
-  const boxList = clone(tBox);
+  const boxList = clone(tc.box ?? tBox);
   for (const i of tc.fix ?? []) boxList[i].fix = 1;
   const result = await teamSimulation(tc.config, boxList, tc.req);
   teamOut.push({
@@ -314,22 +334,60 @@ for (const tc of teamCases) {
     config: tc.config,
     req: tc.req,
     box: boxList,
-    result: result.map((r) => ({
-      score: r.score,
-      energy: r.energy,
-      rawEnergy: r.rawEnergy,
-      skillShard: r.skillShard,
-      bonusShard: r.bonusShard,
-      remainFoodEnergy: r.remainFoodEnergy,
-      members: r.pokemonList.map((p) => ({ name: p.base.name, boxIndex: p.box?.index ?? null, bagOverOperation: !!p.bagOverOperation, skillPerDay: p.skillPerDay ?? null, energyPerDay: p.energyPerDay ?? null })),
-      cookingList: r.cookingList.map((c) => ({ name: c.cooking.name, energy: c.energy, potSize: c.potSize })),
-      foodNum: r.foodNum,
-      cookingPowerUpEffectList: r.cookingPowerUpEffectList,
-    })),
+    result: result.map(mapTeamResult),
   });
   console.log(`team ${tc.name}: ${result.length} results`);
 }
 writeFileSync(path.join(outDir, 'team.json'), JSON.stringify(teamOut));
+
+// 単独チーム評価(スキルコピーの cookingChanceEffect リークが起きない単一編成での計算式厳密検証)
+const isolatedConfig = variant((c) => {
+  smallRank(c);
+  c.simulation.bagOverOperation = false;
+  c.teamSimulation.maxRankBerry = 5;
+});
+const makeSoloMember = (name, index, skillLv) => {
+  const p = Pokemon.map[name];
+  return {
+    name, lv: 60, skillLv,
+    foodList: [p.foodList[0].name, p.foodList[Math.min(1, p.foodList.length - 1)].name, p.foodList[Math.min(2, p.foodList.length - 1)].name],
+    subSkillList: ['おてつだいボーナス', 'スキル確率アップM', 'げんき回復ボーナス', 'ゆめのかけらボーナス', 'おてつだいスピードM'],
+    nature: 'やんちゃ', shiny: false, fix: 1, sleepTime: 600, nextExp: null, memo: null, favorite: false, index,
+  };
+};
+const isolatedCases = [
+  {
+    name: 'help_cover_chain',
+    config: isolatedConfig,
+    req: { targetDay: -1, targetHour: 24, initialCookingChange: 0, initialCookingPowerUp: 0, beforeEnergy: 0 },
+    box: [
+      makeSoloMember('ウインディ(ヒスイのすがた)', 0, 7),
+      makeSoloMember('トゲデマル', 1, 6),
+      makeSoloMember('メタモン', 2, 6),
+      makeSoloMember('デデンネ', 3, 6),
+      makeSoloMember('プラスル', 4, 6),
+    ],
+  },
+  {
+    name: 'skill_copy_no_chance',
+    config: isolatedConfig,
+    req: { targetDay: -1, targetHour: 24, initialCookingChange: 0, initialCookingPowerUp: 0, beforeEnergy: 0 },
+    box: [
+      makeSoloMember('ハピナス', 0, 6),
+      makeSoloMember('プラスル', 1, 6),
+      makeSoloMember('マイナン', 2, 6),
+      makeSoloMember('ダークライ', 3, 6),
+      makeSoloMember('バリヤード', 4, 6),
+    ],
+  },
+];
+const isolatedOut = [];
+for (const ic of isolatedCases) {
+  const result = await teamSimulation(ic.config, clone(ic.box), ic.req);
+  isolatedOut.push({ name: ic.name, config: ic.config, req: ic.req, box: ic.box, result: result.map(mapTeamResult) });
+  console.log(`team isolated ${ic.name}: ${result.length} results`);
+}
+writeFileSync(path.join(outDir, 'team-isolated.json'), JSON.stringify(isolatedOut));
 
 // ---- 厳選テーブルありのボックス概算(仮定計算・進化・純粋ミント) ----
 {

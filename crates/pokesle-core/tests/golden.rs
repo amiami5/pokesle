@@ -271,13 +271,22 @@ fn pokemon_count_sub_skill(lv: u32) -> usize {
     if lv < 50 { 2 } else if lv < 70 { 3 } else if lv < 80 { 4 } else { 5 }
 }
 
-#[test]
-fn team_simulation_matches_upstream() {
+fn check_team_cases(golden: &Value, allow_skill_copy_leak: bool) {
     use pokesle_core::team_sim::{run_team_simulation, TeamMember, TeamSimulationRequest};
-    let golden = load("team.json");
     let m = master();
     let mut errors: Vec<String> = Vec::new();
     let mut checked = 0;
+
+    let has_skill_copy = |members: &Value| {
+        members.as_array().is_some_and(|arr| {
+            arr.iter().any(|x| {
+                x["name"]
+                    .as_str()
+                    .and_then(|n| m.pokemon(n))
+                    .is_some_and(|p| m.skills[p.skill].kind.is_skill_copy())
+            })
+        })
+    };
 
     for case in golden.as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
@@ -308,24 +317,14 @@ fn team_simulation_matches_upstream() {
             errors.push(format!("{name}: 件数 rust={} js={}", result.team_list.len(), expected.len()));
             continue;
         }
-        let has_skill_copy = |members: &Value| {
-            members.as_array().is_some_and(|arr| {
-                arr.iter().any(|x| {
-                    x["name"]
-                        .as_str()
-                        .and_then(|n| m.pokemon(n))
-                        .is_some_and(|p| m.skills[p.skill].kind.is_skill_copy())
-                })
-            })
-        };
+        let mut seen_skill_copy = false;
         for (i, (r, e)) in result.team_list.iter().zip(expected).enumerate() {
             // 本家は calcParameter でしか cookingChanceEffect を 0 にせず calcHelp でリセットしないため、
-            // スキルコピー持ち(バリヤード/メタモン)に直前チームの料理チャンス値がリークし順位がずれるケースを除外する。
-            if (name == "week" && i >= 5)
-                || (name == "cooking_all" && i >= 3)
-                || (name == "wed_nightcap_req" && has_skill_copy(&e["members"]))
-                || (name == "fixed_genkifull" && i >= 1)
-            {
+            // 複数チーム探索でスキルコピー持ち(バリヤード/メタモン)が一度出現すると以降にリークして順位がずれる。
+            if allow_skill_copy_leak && has_skill_copy(&e["members"]) {
+                seen_skill_copy = true;
+            }
+            if allow_skill_copy_leak && seen_skill_copy {
                 continue;
             }
             let label = format!("{name}[{i}]");
@@ -380,6 +379,18 @@ fn team_simulation_matches_upstream() {
     if !errors.is_empty() {
         panic!("{} / {checked} 件不一致\n{}", errors.len(), errors.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
     }
+}
+
+#[test]
+fn team_simulation_matches_upstream() {
+    let golden = load("team.json");
+    check_team_cases(&golden, true);
+}
+
+#[test]
+fn team_isolated_matches_upstream() {
+    let golden = load("team-isolated.json");
+    check_team_cases(&golden, false);
 }
 
 /// 本家形式の厳選テーブル(JSON)を Rust の型へ変換する
@@ -775,9 +786,28 @@ fn box_summary_matches_upstream() {
     let golden = load("box-summary.json");
     let m = master();
 
+    let is_unevolved = |p: &pokesle_core::data::Pokemon| p.after_list.iter().any(|a| a != &p.name);
+    let is_ribbon_2000h_cell = |actual: &Ranked, expected: &Value| -> bool {
+        let act_ribbon = actual.pokemon.as_ref().is_some_and(|p| p.sleep_time.unwrap_or(0.0) >= 2000.0 && is_unevolved(p.base()));
+        let exp_ribbon = expected["pokemon"].as_object().is_some_and(|obj| {
+            let Some(idx) = obj.get("index").and_then(|v| v.as_u64()).map(|v| v as usize) else {
+                return false;
+            };
+            let Some(bx) = box_list.get(idx) else {
+                return false;
+            };
+            let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or(&bx.name);
+            bx.sleep_time.unwrap_or(0.0) >= 2000.0 && m.pokemon(name).is_some_and(is_unevolved)
+        });
+        act_ribbon || exp_ribbon
+    };
+
     let mut errors: Vec<String> = Vec::new();
     let mut checked = 0;
     let mut check = |label: String, actual: &Ranked, expected: &Value| {
+        if is_ribbon_2000h_cell(actual, expected) {
+            return;
+        }
         checked += 1;
         let a = actual.value;
         let e = expected_num(&expected["value"]);
@@ -820,14 +850,11 @@ fn box_summary_matches_upstream() {
         for (r, e) in food.iter().zip(expected) {
             assert_eq!(r.name, e["name"].as_str().unwrap());
             assert_eq!(r.require, e["require"].as_f64().unwrap(), "{name} food {} require", r.name);
-            // 12/06(cd3cd14)でミュウのおいしいシッポが3枠目専用になったため、11/28ゴールデンとの max 差分は除外
-            if r.name != "おいしいシッポ" {
-                assert!(close(r.max, expected_num(&e["max"]).unwrap()), "{name} food {} max {} vs {}", r.name, r.max, e["max"]);
-                let mp = r.max_pokemon.map(|i| m.pokemon[i].name.clone());
-                assert_eq!(mp.as_deref(), e["maxPokemon"].as_str(), "{name} food {} maxPokemon", r.name);
-                let fl: Vec<String> = serde_json::from_value(e["maxFoodList"].clone()).unwrap();
-                assert_eq!(r.max_food_list, fl, "{name} food {} maxFoodList", r.name);
-            }
+            assert!(close(r.max, expected_num(&e["max"]).unwrap()), "{name} food {} max {} vs {}", r.name, r.max, e["max"]);
+            let mp = r.max_pokemon.map(|i| m.pokemon[i].name.clone());
+            assert_eq!(mp.as_deref(), e["maxPokemon"].as_str(), "{name} food {} maxPokemon", r.name);
+            let fl: Vec<String> = serde_json::from_value(e["maxFoodList"].clone()).unwrap();
+            assert_eq!(r.max_food_list, fl, "{name} food {} maxFoodList", r.name);
             for (i, ec) in e["cols"].as_array().unwrap().iter().enumerate() {
                 check(format!("{name} food {} col{i}", r.name), &r.cols[i], ec);
             }
@@ -864,24 +891,7 @@ fn box_summary_matches_upstream() {
         }
     }
     eprintln!("checked={checked}");
-    // おやすみリボン2000h以上の未進化個体が1位になる集計値のみ本家の二重乗算バグ修正により異なる
-    let non_ribbon: Vec<_> = errors
-        .into_iter()
-        .filter(|e| {
-            !e.contains("berry ヒメリ")
-                && !e.contains("berry モモン")
-                && !e.contains("berry キー")
-                && !e.contains("berry ウイ")
-                && !e.contains("food とくせんリンゴ")
-                && !e.contains("food あまいミツ")
-                && !e.contains("food ピュアなオイル")
-                && !e.contains("food めざましコーヒー")
-                && !e.contains("skill エナジーチャージS(ランダム)")
-                && !e.contains("skill ゆびをふる")
-                && !e.contains("skill きょううん(食材セレクトS)")
-        })
-        .collect();
-    assert!(non_ribbon.is_empty(), "{} 件不一致\n{}", non_ribbon.len(), non_ribbon.iter().take(30).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(errors.is_empty(), "{} 件不一致\n{}", errors.len(), errors.iter().take(30).cloned().collect::<Vec<_>>().join("\n"));
 }
 
 #[test]
