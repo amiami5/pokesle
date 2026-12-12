@@ -1057,6 +1057,14 @@ impl BoxView {
         self.detail_tab = (mode == "cleaning_detail1") as usize;
     }
 
+    /// ボックスの並び替え・保存・削除後に概算結果と保留中の Lv 状態を破棄し、再計算を促す
+    fn clear_results(&mut self) {
+        self.results.clear();
+        self.simulate_key = None;
+        self.lv_pending.clear();
+        self.sort_lv.clear();
+    }
+
     /// 削除予定(横線)のポケモンを実際に削除して保存する
     pub fn commit_pending_deletes(&mut self, shared: &mut Shared) {
         if self.delete_pending.is_empty() {
@@ -1082,9 +1090,7 @@ impl BoxView {
         }
         if removed {
             shared.save_box();
-            self.results.clear();
-            self.lv_pending.clear();
-            self.sort_lv.clear();
+            self.clear_results();
         }
     }
 
@@ -1319,9 +1325,7 @@ impl BoxView {
                         shared.save_config();
                     }
                     shared.save_box();
-                    self.results.clear();
-                    self.lv_pending.clear();
-                    self.sort_lv.clear();
+                    self.clear_results();
                     // 入力アシストの Enter は、保存して続けて新規登録する
                     self.edit = again.then(|| PokemonEdit::new(None, None).with_env(edit_env(shared)));
                 }
@@ -2216,9 +2220,7 @@ impl BoxView {
                     shift_set_on_move(&mut self.selected, i, j);
                     shift_set_on_move(&mut self.delete_pending, i, j);
                     shared.save_box();
-                    self.results.clear();
-                    self.lv_pending.clear();
-                    self.sort_lv.clear();
+                    self.clear_results();
                 }
             }
             Some(RowAction::Favorite(i)) => {
@@ -2502,11 +2504,9 @@ impl BoxView {
                         self.import_message = format!("{}匹を取り込みました", list.len());
                         shared.box_file.list = list;
                         shared.save_box();
-                        self.lv_pending.clear();
-                        self.sort_lv.clear();
                         self.selected.clear();
                         self.delete_pending.clear();
-                        self.results.clear();
+                        self.clear_results();
                         self.import_text.clear();
                     } else if lines > 0 {
                         let text = format!("{lines}行中 {readable}匹を読み込めます");
