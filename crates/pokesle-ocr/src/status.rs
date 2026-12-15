@@ -74,6 +74,7 @@ pub fn normalize_text(text: &str) -> String {
     static SPACE: OnceLock<Regex> = OnceLock::new();
     static DOT: OnceLock<Regex> = OnceLock::new();
     static BOH: OnceLock<Regex> = OnceLock::new();
+    static OKUBYOU: OnceLock<Regex> = OnceLock::new();
     static TETSUDAI: OnceLock<Regex> = OnceLock::new();
     let nfkc: String = text.nfkc().collect();
     let text = regex(&SPACE, r"[\s|｜_]").replace_all(&nfkc, "");
@@ -81,6 +82,7 @@ pub fn normalize_text(text: &str) -> String {
     let text = regex(&DOT, r"[．。]").replace_all(&text, ".");
     // 小さい濁点が別文字になりやすい定型語は、類似度計算の前に代表的な崩れを戻す。
     let text = regex(&BOH, r"ボ[ポボ]+ー").replace_all(&text, "ボー");
+    let text = regex(&OKUBYOU, r"おく[びぴ]+ょう").replace_all(&text, "おくびょう");
     regex(&TETSUDAI, r"おてつた?だ(?:た?だ)+い").replace_all(&text, "おてつだい").into_owned()
 }
 
@@ -451,6 +453,7 @@ fn score_pokemon_list(
     food_recognition_list: &[FoodRecognition],
     candy: Option<&str>,
 ) -> Vec<(&'static Pokemon, f64, f64)> {
+    static PAREN: OnceLock<Regex> = OnceLock::new();
     let actual_help_time = parse_help_time(result.help_time.as_deref());
     let mut score_list: Vec<(&'static Pokemon, f64, f64)> = master()
         .pokemon
@@ -458,7 +461,11 @@ fn score_pokemon_list(
         // 「○○のアメ」が読めていれば、その系統のポケモンだけを候補にする(ニックネームを変えていても判別できる)
         .filter(|pokemon| candy.is_none_or(|candy| pokemon.candy_name == candy))
         .map(|pokemon| {
-            let name_similarity = result.name.as_deref().map_or(0.0, |n| text_similarity(&pokemon.name, n));
+            // ゲームの表示名には「(ヒスイのすがた)」等が付かない。表示名は同じ条件で比べ、姿は食材・スキル等で区別する。
+            let display_name = regex(&PAREN, r"\([^)]*\)").replace_all(&pokemon.name, "");
+            let name_similarity = result.name.as_deref().map_or(0.0, |n| {
+                f64::max(text_similarity(&pokemon.name, n), text_similarity(&display_name, n))
+            });
             let skill_similarity =
                 result.main_skill_name.as_deref().map_or(0.0, |n| skill_similarity(&pokemon.skill_name, n));
             let expected_help_time =
@@ -475,7 +482,10 @@ fn score_pokemon_list(
             // 本家の類似度は「レアコイル」が「コイル」を含むと満点になるので、アメの系統を使う読み取りでは
             // 名前が種族名と完全に一致する候補を優先する
             if candy.is_some()
-                && result.name.as_deref().is_some_and(|n| normalize_text(n) == normalize_text(&pokemon.name))
+                && result.name.as_deref().is_some_and(|n| {
+                    let normalized = normalize_text(n);
+                    normalized == normalize_text(&pokemon.name) || normalized == normalize_text(&display_name)
+                })
             {
                 score += 4.0;
             }
@@ -527,8 +537,8 @@ fn estimate_pokemon(
     }
 
     // 同点に近い候補を無理に確定すると補正自体が誤りになるため、名前の強い一致か十分な点差を必要とする。
-    let second_score = score_list.get(1).map_or(0.0, |s| s.1);
-    (best.2 >= 0.8 || best.1 - second_score >= 0.75).then_some(best.0)
+    let (second_score, second_name_similarity) = score_list.get(1).map_or((0.0, 0.0), |s| (s.1, s.2));
+    ((best.2 >= 0.8 && second_name_similarity < 0.8) || best.1 - second_score >= 0.75).then_some(best.0)
 }
 
 fn correct_result(result: StatusResult, food_recognition_list: &[FoodRecognition], candy: Option<&str>) -> StatusResult {
@@ -687,27 +697,61 @@ pub fn parse_data_with_candy(
 ) -> StatusResult {
     static LV: OnceLock<Regex> = OnceLock::new();
     static NAME_HEAD: OnceLock<Regex> = OnceLock::new();
+    static NAME_CHAR: OnceLock<Regex> = OnceLock::new();
+    static LV_PREFIX: OnceLock<Regex> = OnceLock::new();
     static HELP_TIME: OnceLock<Regex> = OnceLock::new();
     let m = master();
     let normalized_raw_text = normalize_text(raw_text);
 
     let lv_pattern = regex(&LV, r"(?i)Lv\.?([0-9]{1,3})(.*)");
-    let mut level_line_list: Vec<(&StatusLine, u32, String)> = primary_line_list
-        .iter()
-        .filter_map(|line| {
-            let normalized = normalize_text(&line.text);
-            let caps = lv_pattern.captures(&normalized)?;
-            Some((line, caps[1].parse().ok()?, caps[2].to_string()))
-        })
-        .collect();
-    level_line_list.sort_by(|a, b| a.0.y0.total_cmp(&b.0.y0));
+    fn get_level_lines<'a>(lines: &'a [StatusLine], lv_pattern: &Regex) -> Vec<(&'a StatusLine, u32, String)> {
+        let mut list: Vec<(&'a StatusLine, u32, String)> = lines
+            .iter()
+            .filter_map(|line| {
+                let normalized = normalize_text(&line.text);
+                let caps = lv_pattern.captures(&normalized)?;
+                Some((line, caps[1].parse().ok()?, caps[2].to_string()))
+            })
+            .collect();
+        list.sort_by(|a, b| a.0.y0.total_cmp(&b.0.y0));
+        list
+    }
+    // 元画像で細いLv表記を落とした場合だけ、二値化・枠抽出画像の同じ座標から補う。
+    let primary_level_line_list = get_level_lines(primary_line_list, lv_pattern);
+    let fallback_level_line_list = get_level_lines(source_coordinate_line_list, lv_pattern);
+    let level_line_list = if primary_level_line_list.is_empty() {
+        &fallback_level_line_list
+    } else {
+        &primary_level_line_list
+    };
 
     // 一番上のLv表記が個体レベルで、その同じ行の残りがポケモン名またはニックネームになる。
     let pokemon_level_line = level_line_list.first();
     let lv = pokemon_level_line.map(|l| l.1);
-    let parsed_name = pokemon_level_line
+    let inline_name = pokemon_level_line
         .map(|l| regex(&NAME_HEAD, r"^[.:・\-]+").replace(&l.2, "").trim().to_string())
         .unwrap_or_default();
+    // Lvと名前が別のOCR行に分かれても、右隣かつ同じ高さの文字だけを名前として結び付ける。
+    let name_line = pokemon_level_line.and_then(|pl| {
+        let name_char = regex(&NAME_CHAR, r"[ぁ-んァ-ヶ一-龠a-zA-Z]");
+        let lv_prefix = regex(&LV_PREFIX, r"(?i)^Lv");
+        source_coordinate_line_list
+            .iter()
+            .filter(|line| {
+                line.x0 >= pl.0.x1
+                    && line.x0 - pl.0.x1 <= (pl.0.y1 - pl.0.y0) * 6.0
+                    && ((line.y0 + line.y1) / 2.0 - (pl.0.y0 + pl.0.y1) / 2.0).abs()
+                        <= f64::max(line.y1 - line.y0, pl.0.y1 - pl.0.y0) * 0.75
+                    && name_char.is_match(&line.text)
+                    && !lv_prefix.is_match(&normalize_text(&line.text))
+            })
+            .min_by(|left, right| left.x0.total_cmp(&right.x0))
+    });
+    let parsed_name = if !inline_name.is_empty() {
+        inline_name
+    } else {
+        name_line.map(|l| l.text.trim().to_string()).unwrap_or_default()
+    };
 
     // 1時間を超えるポケモンでは「時間」を含めて取得し、末尾の「17分53秒」だけを短い個体として扱わない。
     let help_time_pattern = regex(&HELP_TIME, r"(?:([0-9]+)時間)?([0-9]+)分([0-9]+)秒");
@@ -745,19 +789,19 @@ pub fn parse_data_with_candy(
     });
 
     // スキル名が最も近い行を探す(補足を省いた別名も候補にする)
-    let mut main_skill: Option<(&str, f64)> = None;
+    let mut main_skill: Option<(&str, BestLine)> = None;
     for skill in &m.skills {
         for alias in skill_alias_list(&skill.name) {
             let Some(best) = find_best_line(&alias, line_list) else { continue };
-            if main_skill.is_none_or(|(_, score)| best.score > score) {
-                main_skill = Some((&skill.name, best.score));
+            if main_skill.as_ref().is_none_or(|(_, b)| best.score > b.score) {
+                main_skill = Some((&skill.name, best));
             }
         }
     }
 
-    // メインスキル名と同じ元画像OCRから座標を取り、名前より下にあるLv表記だけをスキルレベル候補にする。
+    // メインスキル名と同じ行または下にあるLv表記だけを候補にし、元画像で欠けた場合は他の認識結果で補う。
     // これにより、食材欄の「Lv.60」が「Lv.6o」と誤認されても、その先頭の6を拾わない。
-    let primary_main_skill_y0 = main_skill.and_then(|(name, _)| {
+    let primary_main_skill_match = main_skill.as_ref().and_then(|(name, _)| {
         let mut best: Option<BestLine> = None;
         for alias in skill_alias_list(name) {
             if let Some(found) = find_best_line(&alias, primary_line_list)
@@ -766,10 +810,31 @@ pub fn parse_data_with_candy(
                 best = Some(found);
             }
         }
-        best.map(|b| b.line.y0)
+        best
     });
-    let base_y0 = primary_main_skill_y0.or(pokemon_level_line.map(|l| l.0.y0)).unwrap_or(-1.0);
-    let main_skill_lv = level_line_list.iter().find(|item| item.0.y0 > base_y0 && item.1 <= 7).map(|item| item.1);
+    let primary_main_skill_line: Option<(&StatusLine, f64)> = primary_main_skill_match
+        .filter(|b| b.score >= 0.65)
+        .map(|b| (b.line, b.score))
+        .or_else(|| main_skill.as_ref().map(|(_, b)| (b.line, b.score)));
+    let find_main_skill_lv = |levels: &[(&StatusLine, u32, String)]| -> Option<u32> {
+        levels
+            .iter()
+            .filter(|item| {
+                let above_y0 = match primary_main_skill_line {
+                    Some((line, score)) if score >= 0.65 => item.0.y0 >= line.y0 - 5.0,
+                    _ => item.0.y0 > pokemon_level_line.map_or(-1.0, |l| l.0.y0),
+                };
+                above_y0 && (1..=7).contains(&item.1)
+            })
+            .map(|item| item.1)
+            .next()
+    };
+    let main_skill_lv =
+        find_main_skill_lv(&primary_level_line_list).or_else(|| find_main_skill_lv(&fallback_level_line_list));
+    let base_y0 = primary_main_skill_line
+        .map(|(line, _)| line.y0)
+        .or(pokemon_level_line.map(|l| l.0.y0))
+        .unwrap_or(-1.0);
 
     // 元画像側で見出しを読めない場合もあるため、同じ座標系を持つ二値画像側を含めて下端を探す。
     let detail_status_line = find_best_line("詳細ステータス", source_coordinate_line_list);
@@ -838,7 +903,7 @@ pub fn parse_data_with_candy(
         help_time,
         bag: parse_bag(raw_text),
         food_list: food_recognition_list.iter().map(|f| f.name.clone()).collect(),
-        main_skill_name: main_skill.filter(|(_, score)| *score >= 0.65).map(|(name, _)| name.to_string()),
+        main_skill_name: main_skill.filter(|(_, b)| b.score >= 0.65).map(|(name, _)| name.to_string()),
         main_skill_lv,
         sub_skill_list,
         nature: nature.filter(|(_, score)| *score >= 0.65).map(|(name, _)| name.to_string()),
