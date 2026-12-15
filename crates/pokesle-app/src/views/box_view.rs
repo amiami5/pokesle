@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::evaluate_detail::EvaluateDetail;
 use super::pokemon_edit::{EditResult, PokemonEdit};
-use super::{common_setting, fmt_fixed, fmt_num, food_icon, nature_label, short_pokemon_name, style};
+use super::{common_setting, fmt_fixed, fmt_num, food_icon, kana_sort_key, nature_label, short_pokemon_name, style};
 use crate::app::Shared;
 use crate::job::Job;
 
@@ -512,32 +512,6 @@ impl ListSetting {
 enum SortValue {
     Num(f64),
     Str(String),
-}
-
-/// 文字列の並べ替え用に濁点・半濁点を外し、長音を直前の母音に置き換える(本家 convertKatakanaForSort)
-fn kana_sort_key(text: &str) -> String {
-    const VOICED: &str = "ガギグゲゴザジズゼゾダヂヅデドバビブベボパピプペポヴがぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽゔ";
-    const PLAIN: &str = "カキクケコサシスセソタチツテトハヒフヘホハヒフヘホウかきくけこさしすせそたちつてとはひふへほはひふへほう";
-    const VOWELS: [(&str, char); 5] = [
-        ("アァカガサザタダナハバパマヤャラワヮヵ", 'ア'),
-        ("イィキギシジチヂニヒビピミリヰ", 'イ'),
-        ("ウゥクグスズツヅヌフブプムユュルヴ", 'ウ'),
-        ("エェケゲセゼテデネヘベペメレヱヶ", 'エ'),
-        ("オォコゴソゾトドノホボポモヨョロヲ", 'オ'),
-    ];
-    let mut result = String::new();
-    for c in text.chars() {
-        let c = VOICED.chars().position(|v| v == c).and_then(|i| PLAIN.chars().nth(i)).unwrap_or(c);
-        if c == 'ー'
-            && let Some(prev) = result.chars().last()
-            && let Some((_, v)) = VOWELS.iter().find(|(list, _)| list.contains(prev))
-        {
-            result.push(*v);
-        } else {
-            result.push(c);
-        }
-    }
-    result
 }
 
 /// 設定 `sortableTable.pokemonList2.sort`(本家と同じ場所): 並べ替えの条件(列のキー, 1=昇順 / -1=降順)

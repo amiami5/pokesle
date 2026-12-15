@@ -11,7 +11,7 @@ use super::pokemon_edit::{EditResult, PokemonEdit};
 use super::tmp_evaluate_view::{
     Evaluated, Evolution, LV_LIST, MintChartDisplay, SERIES, TABLE_W, box_result_to_evaluated, chart, diagnostic_table, diff_info, food_options, food_requirement_rate, rate_table, reset_foods, tmp_setting_tab,
 };
-use super::{combo, fmt_fixed, food_icon, nature_label, style};
+use super::{combo, fmt_fixed, food_icon, kana_sort_key, nature_label, style};
 use crate::app::Shared;
 use crate::job::Job;
 
@@ -794,12 +794,11 @@ fn side_form_ui(
                 style::th(ui, "サブスキル");
                 ui.vertical(|ui| {
                     form.pokemon.sub_skill_list.resize(5, String::new());
+                    let options = sub_skill_options();
                     for (slot, lv) in [10, 25, 50, 70, 80].iter().enumerate() {
                         ui.horizontal(|ui| {
                             ui.label(format!("Lv{lv}"));
-                            let mut options = vec![String::new()];
-                            options.extend(m.sub_skills.iter().map(|s| s.name.clone()));
-                            if combo(ui, (id_prefix, "sub", slot), &mut form.pokemon.sub_skill_list[slot], options, 195.0) {
+                            if combo(ui, (id_prefix, "sub", slot), &mut form.pokemon.sub_skill_list[slot], options.iter().cloned(), 195.0) {
                                 form.sync_assist_if_present();
                             }
                         });
@@ -809,7 +808,7 @@ fn side_form_ui(
 
                 style::th(ui, "せいかく");
                 ui.horizontal_wrapped(|ui| {
-                    if combo(ui, (id_prefix, "nature"), &mut form.pokemon.nature, m.natures.iter().map(|n| n.name.clone()), 150.0) {
+                    if combo(ui, (id_prefix, "nature"), &mut form.pokemon.nature, nature_options(), 150.0) {
                         if !m.nature(&form.pokemon.nature).is_some_and(|n| n.good.is_some()) {
                             form.use_mint = false;
                         }
@@ -838,6 +837,39 @@ fn side_form_ui(
             });
         });
     open_picker
+}
+
+fn sml_rank(text: &str) -> (&str, u8) {
+    if let Some(base) = text.strip_suffix('S') {
+        (base, 1)
+    } else if let Some(base) = text.strip_suffix('M') {
+        (base, 2)
+    } else if let Some(base) = text.strip_suffix('L') {
+        (base, 3)
+    } else {
+        (text, 0)
+    }
+}
+
+/// A/B比較用のサブスキル選択肢（先頭空欄＋五十音順、語尾S/M/LはS→M→L順）
+fn sub_skill_options() -> Vec<String> {
+    let mut list: Vec<_> = master().sub_skills.iter().collect();
+    list.sort_by(|a, b| {
+        let (base_a, rank_a) = sml_rank(&a.katakana);
+        let (base_b, rank_b) = sml_rank(&b.katakana);
+        (kana_sort_key(base_a), rank_a, a.name.as_str()).cmp(&(kana_sort_key(base_b), rank_b, b.name.as_str()))
+    });
+    let mut options = Vec::with_capacity(list.len() + 1);
+    options.push(String::new());
+    options.extend(list.into_iter().map(|s| s.name.clone()));
+    options
+}
+
+/// A/B比較用のせいかく選択肢（五十音順）
+fn nature_options() -> Vec<String> {
+    let mut list: Vec<_> = master().natures.iter().collect();
+    list.sort_by(|a, b| (kana_sort_key(&a.name), a.name.as_str()).cmp(&(kana_sort_key(&b.name), b.name.as_str())));
+    list.into_iter().map(|n| n.name.clone()).collect()
 }
 
 fn effective_rates(evo: &Evolution, has_mint: bool, series_idx: usize) -> Vec<Option<f64>> {
@@ -1219,5 +1251,68 @@ mod tests {
         form.apply_assist_text();
         assert_eq!(form.pokemon.sub_skill_list[0], "きのみの数S");
         assert_eq!(form.pokemon.nature, "のんき");
+    }
+
+    #[test]
+    fn sub_skill_options_are_sorted_in_gojuon_and_sml_order() {
+        let opts = sub_skill_options();
+        assert_eq!(
+            opts,
+            vec![
+                "",
+                "おてつだいスピードS",
+                "おてつだいスピードM",
+                "おてつだいボーナス",
+                "きのみの数S",
+                "げんき回復ボーナス",
+                "最大所持数アップS",
+                "最大所持数アップM",
+                "最大所持数アップL",
+                "食材確率アップS",
+                "食材確率アップM",
+                "睡眠EXPボーナス",
+                "スキル確率アップS",
+                "スキル確率アップM",
+                "スキルレベルアップS",
+                "スキルレベルアップM",
+                "ゆめのかけらボーナス",
+                "リサーチEXPボーナス",
+            ]
+        );
+    }
+
+    #[test]
+    fn nature_options_are_sorted_in_gojuon_order() {
+        let opts = nature_options();
+        assert_eq!(
+            opts,
+            vec![
+                "いじっぱり",
+                "うっかりや",
+                "おくびょう",
+                "おだやか",
+                "おっとり",
+                "おとなしい",
+                "がんばりや",
+                "きまぐれ",
+                "さみしがり",
+                "しんちょう",
+                "すなお",
+                "ずぶとい",
+                "せっかち",
+                "てれや",
+                "なまいき",
+                "のうてんき",
+                "のんき",
+                "ひかえめ",
+                "まじめ",
+                "むじゃき",
+                "やんちゃ",
+                "ゆうかん",
+                "ようき",
+                "れいせい",
+                "わんぱく",
+            ]
+        );
     }
 }

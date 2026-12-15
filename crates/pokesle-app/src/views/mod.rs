@@ -109,6 +109,32 @@ pub fn combo(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, valu
     changed
 }
 
+/// 文字列の並べ替え用に濁点・半濁点を外し、長音を直前の母音に置き換える(本家 convertKatakanaForSort)
+pub fn kana_sort_key(text: &str) -> String {
+    const VOICED: &str = "ガギグゲゴザジズゼゾダヂヅデドバビブベボパピプペポヴがぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽゔ";
+    const PLAIN: &str = "カキクケコサシスセソタチツテトハヒフヘホハヒフヘホウかきくけこさしすせそたちつてとはひふへほはひふへほう";
+    const VOWELS: [(&str, char); 5] = [
+        ("アァカガサザタダナハバパマヤャラワヮヵ", 'ア'),
+        ("イィキギシジチヂニヒビピミリヰ", 'イ'),
+        ("ウゥクグスズツヅヌフブプムユュルヴ", 'ウ'),
+        ("エェケゲセゼテデネヘベペメレヱヶ", 'エ'),
+        ("オォコゴソゾトドノホボポモヨョロヲ", 'オ'),
+    ];
+    let mut result = String::new();
+    for c in text.chars() {
+        let c = VOICED.chars().position(|v| v == c).and_then(|i| PLAIN.chars().nth(i)).unwrap_or(c);
+        if c == 'ー'
+            && let Some(prev) = result.chars().last()
+            && let Some((_, v)) = VOWELS.iter().find(|(list, _)| list.contains(prev))
+        {
+            result.push(*v);
+        } else {
+            result.push(c);
+        }
+    }
+    result
+}
+
 /// 本家 name-label.vue の splitName 相当: 括弧内の「のすがた」「なすがた」とバケッチャ/パンプジンの「しゅ」を省略する
 pub fn short_pokemon_name(name: &str) -> String {
     if let Some(idx) = name.find('(')
