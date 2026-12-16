@@ -520,6 +520,8 @@ pub struct SubSkill {
     pub name: String,
     pub rarity: u32,
     pub short: String,
+    #[serde(default)]
+    pub short2: String,
     pub katakana: String,
     pub next: Option<String>,
     pub input_sort: i32,

@@ -357,13 +357,9 @@ fn auto_fit_column_width(
                 if let Some(name) = p.sub_skill_list.get(slot) {
                     let enabled = result.and_then(|r| r.pokemon.sub_skill_list.get(slot).copied().flatten()).map(|idx| &m.sub_skills[idx]);
                     let sub = enabled.or_else(|| m.sub_skill(name));
-                    let text = match sub {
-                        Some(x) if setting.sub_skill_short => x.short.as_str(),
-                        Some(x) => x.name.as_str(),
-                        None => "-",
-                    };
+                    let text = sub.map_or("-", |x| sub_skill_short_text(x, setting.sub_skill_short));
                     let size = body_size * 0.8;
-                    let min_chip = size * if setting.sub_skill_short { 5.0 } else { 11.5 };
+                    let min_chip = size * sub_skill_chip_em(setting.sub_skill_short);
                     min_chip.max(text_w(text, size) + 4.0)
                 } else {
                     0.0
@@ -428,11 +424,37 @@ fn auto_fit_column_width(
     (header_w.max(cell_w) + 10.0).max(min_w)
 }
 
+fn de_sub_skill_short<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+    let v = serde_json::Value::deserialize(deserializer)?;
+    Ok(match v {
+        serde_json::Value::Bool(b) => u8::from(b),
+        serde_json::Value::Number(n) => n.as_u64().unwrap_or(1).min(2) as u8,
+        _ => 1,
+    })
+}
+
+fn sub_skill_short_text(sub: &pokesle_core::data::SubSkill, short: u8) -> &str {
+    match short {
+        0 => sub.name.as_str(),
+        2 => sub.short2.as_str(),
+        _ => sub.short.as_str(),
+    }
+}
+
+fn sub_skill_chip_em(short: u8) -> f32 {
+    match short {
+        0 => 11.5,
+        2 => 3.5,
+        _ => 5.0,
+    }
+}
+
 /// ボックス一覧の表示設定(本家 `config.pokemonList`)
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct ListSetting {
-    sub_skill_short: bool,
+    #[serde(deserialize_with = "de_sub_skill_short")]
+    sub_skill_short: u8,
     memo: bool,
     pub(crate) sleep_time: bool,
     /// 0: 非表示、1: 総合スコアのみ、2: 総合スコア＆とくい、3: 総合スコア＆きのみ＆食材＆スキル
@@ -472,7 +494,7 @@ impl Default for ListSetting {
     /// 本家 default-config.ts の初期値
     fn default() -> Self {
         ListSetting {
-            sub_skill_short: true,
+            sub_skill_short: 1,
             memo: false,
             sleep_time: false,
             evaluate_list: 2.0,
@@ -706,7 +728,7 @@ impl Col {
             Col::Lv => "Lv".into(),
             Col::Food => "食材".into(),
             Col::SkillLv => "ｽｷﾙ\nLv".into(),
-            Col::Sub(slot) => if setting.sub_skill_short { format!("サブ{}", SUB_SKILL_LV[slot]) } else { format!("サブスキル{}", SUB_SKILL_LV[slot]) },
+            Col::Sub(slot) => if setting.sub_skill_short > 0 { format!("サブ{}", SUB_SKILL_LV[slot]) } else { format!("サブスキル{}", SUB_SKILL_LV[slot]) },
             Col::Nature => "性格".into(),
             Col::Score => "スコア".into(),
             Col::Eval(k, lv, value) => {
@@ -741,7 +763,14 @@ impl Col {
             Col::Lv => (74.0, 62.0),
             Col::SkillLv => (40.0, 24.0),
             Col::Food => (84.0, 40.0),
-            Col::Sub(_) => (if setting.sub_skill_short { 72.0 } else { 150.0 }, 32.0),
+            Col::Sub(_) => (
+                match setting.sub_skill_short {
+                    0 => 150.0,
+                    2 => 54.0,
+                    _ => 72.0,
+                },
+                32.0,
+            ),
             Col::Nature => (80.0, 24.0),
             Col::Score => (90.0, 24.0),
             Col::Eval(..) => (if setting.select_detail { 180.0 } else { 90.0 }, 40.0),
@@ -2610,23 +2639,19 @@ fn name_cell(ui: &mut egui::Ui, p: &BoxPokemon, result: Option<&BoxResult>, memo
 
 /// サブスキル1枠を省略名チップで表示する(他画面のボックス一覧用)
 pub(crate) fn sub_skill_chip(ui: &mut egui::Ui, name: &str, slot: usize, p: &BoxPokemon) {
-    sub_skill_label(ui, name, slot, p, None, true);
+    sub_skill_label(ui, name, slot, p, None, 1);
 }
 
 /// サブスキル(本家 sub-skill-label.vue): レア度で色分けし、まだ解放されていないものは薄く、
 /// 銀のタネで上位のサブスキルになったものは赤字にしてタネの印を付ける
-fn sub_skill_label(ui: &mut egui::Ui, name: &str, slot: usize, p: &BoxPokemon, result: Option<&BoxResult>, short: bool) {
+fn sub_skill_label(ui: &mut egui::Ui, name: &str, slot: usize, p: &BoxPokemon, result: Option<&BoxResult>, short: u8) {
     let m = master();
     let enabled = result.and_then(|r| r.pokemon.sub_skill_list.get(slot).copied().flatten()).map(|i| &m.sub_skills[i]);
     let sub = enabled.or_else(|| m.sub_skill(name));
     let fix = enabled.is_some_and(|x| x.name != name);
     let seed = result.is_some_and(|r| r.pokemon.next_sub_skill_list.get(slot).copied().unwrap_or(false));
     let disabled = p.lv < SUB_SKILL_LV[slot] as f64;
-    let text = match sub {
-        Some(x) if short => x.short.as_str(),
-        Some(x) => x.name.as_str(),
-        None => "-",
-    };
+    let text = sub.map_or("-", |x| sub_skill_short_text(x, short));
     let (bg, border, color) = match sub.map_or(1, |x| x.rarity) {
         2 => (0xeaf5ff, 0x9dc9ef, 0x2c5277),
         3 => (0xfff4d9, 0xe5bd70, 0x76511f),
@@ -2635,7 +2660,7 @@ fn sub_skill_label(ui: &mut egui::Ui, name: &str, slot: usize, p: &BoxPokemon, r
     let hex = |c: u32| egui::Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
     let alpha = |c: egui::Color32| if disabled { c.gamma_multiply(style::disabled_alpha()) } else { c };
     let size = egui::TextStyle::Body.resolve(ui.style()).size * 0.8;
-    let width = size * if short { 5.0 } else { 11.5 };
+    let width = size * sub_skill_chip_em(short);
     // ダークの未解放は背景を沈ませる代わりに、文字は明るい灰色にして読めるようにする
     let text_color = if disabled && style::is_dark() {
         if fix { egui::Color32::from_rgb(0xff, 0x8a, 0x8a) } else { hex(dim_text(sub.map_or(1, |x| x.rarity))) }
@@ -2765,7 +2790,11 @@ fn display_setting(ui: &mut egui::Ui, shared: &mut Shared) {
                 });
             };
             th(ui, "サブスキル名省略");
-            changed |= ui.checkbox(&mut s.sub_skill_short, "サブスキル名省略").changed();
+            ui.horizontal(|ui| {
+                for (v, l) in [(0, "省略なし"), (1, "省略"), (2, "省略Lv2")] {
+                    changed |= ui.radio_value(&mut s.sub_skill_short, v, l).changed();
+                }
+            });
             ui.end_row();
 
             th(ui, "メモ");

@@ -195,7 +195,7 @@ fn name_cell(ui: &mut egui::Ui, p: &SimPokemon) -> bool {
 }
 
 /// サブスキル(本家 sub-skill-label-list.vue)
-pub(crate) fn sub_skill_cell(ui: &mut egui::Ui, p: &SimPokemon, short: bool) {
+pub(crate) fn sub_skill_cell(ui: &mut egui::Ui, p: &SimPokemon, short: u8) {
     let m = master();
     let Some(bx) = p.box_pokemon.as_ref() else { return };
     ui.horizontal_wrapped(|ui| {
@@ -208,27 +208,37 @@ pub(crate) fn sub_skill_cell(ui: &mut egui::Ui, p: &SimPokemon, short: bool) {
             let disabled = i >= p.sub_skill_list.len();
             let fixed = sub.is_some_and(|s| s.name != *name);
             let silver = p.next_sub_skill_list.get(i).copied().unwrap_or(false);
-            sub_skill_label(ui, sub.map(|s| (s.name.as_str(), s.short.as_str(), s.rarity)), short, disabled, fixed, silver);
+            sub_skill_label(ui, sub, short, disabled, fixed, silver);
         }
     });
 }
 
 /// 本家 sub-skill-label.vue
-fn sub_skill_label(ui: &mut egui::Ui, sub: Option<(&str, &str, u32)>, short: bool, disabled: bool, fixed: bool, silver: bool) {
+fn sub_skill_label(ui: &mut egui::Ui, sub: Option<&pokesle_core::data::SubSkill>, short: u8, disabled: bool, fixed: bool, silver: bool) {
     let hex = |rgb: u32| egui::Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
-    let (bg, border, color) = match sub.map_or(1, |s| s.2) {
+    let rarity = sub.map_or(1, |s| s.rarity);
+    let (bg, border, color) = match rarity {
         2 => (hex(0xeaf5ff), hex(0x9dc9ef), hex(0x2c5277)),
         3 => (hex(0xfff4d9), hex(0xe5bd70), hex(0x76511f)),
         _ => (hex(0xf6f7fc), hex(0xbfc8de), hex(0x3b4663)),
     };
     let color = if fixed { egui::Color32::RED } else { color };
     let alpha = if disabled { style::disabled_alpha() } else { 1.0 };
-    let text = sub.map_or("-", |s| if short { s.1 } else { s.0 });
+    let text = sub.map_or("-", |s| match short {
+        0 => s.name.as_str(),
+        2 => s.short2.as_str(),
+        _ => s.short.as_str(),
+    });
     let font = egui::FontId::proportional(11.0);
     // ダークの未解放は背景を沈ませる代わりに、文字は明るい灰色にして読めるようにする
-    let color = if disabled && style::is_dark() { if fixed { egui::Color32::from_rgb(0xff, 0x8a, 0x8a) } else { hex(super::box_view::dim_text(sub.map_or(1, |s| s.2))) } } else { color.gamma_multiply(alpha) };
+    let color = if disabled && style::is_dark() { if fixed { egui::Color32::from_rgb(0xff, 0x8a, 0x8a) } else { hex(super::box_view::dim_text(rarity)) } } else { color.gamma_multiply(alpha) };
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, color);
-    let width = if short { 52.0_f32 } else { 112.0_f32 }.max(galley.size().x + 6.0);
+    let width = match short {
+        0 => 112.0_f32,
+        2 => 38.0_f32,
+        _ => 52.0_f32,
+    }
+    .max(galley.size().x + 6.0);
     let (rect, r) = ui.allocate_exact_size(egui::vec2(width, galley.size().y + 4.0), egui::Sense::hover());
     let p = ui.painter();
     p.rect(rect, 5.0, bg.gamma_multiply(alpha), egui::Stroke::new(1.0, border.gamma_multiply(alpha)), egui::StrokeKind::Inside);
@@ -237,7 +247,7 @@ fn sub_skill_label(ui: &mut egui::Ui, sub: Option<(&str, &str, u32)>, short: boo
         p.circle_filled(rect.right_top() + egui::vec2(-1.0, 1.0), 3.5, egui::Color32::from_rgb(0x9a, 0xa4, 0xb4));
     }
     if let Some(s) = sub {
-        r.on_hover_text(if silver { format!("{}(銀種が使える)", s.0) } else { s.0.to_string() });
+        r.on_hover_text(if silver { format!("{}(銀種が使える)", s.name) } else { s.name.clone() });
     }
 }
 
@@ -297,7 +307,7 @@ pub struct TableResult {
 }
 
 /// 1チーム分の表
-pub fn team_table(ui: &mut egui::Ui, team: &TeamResult, config: &Config, result_config: &Config, setting: ResultSetting, sub_skill_short: bool, lv_state: LvState) -> TableResult {
+pub fn team_table(ui: &mut egui::Ui, team: &TeamResult, config: &Config, result_config: &Config, setting: ResultSetting, sub_skill_short: u8, lv_state: LvState) -> TableResult {
     let m = master();
     let n = team.pokemon_list.len();
     // 料理

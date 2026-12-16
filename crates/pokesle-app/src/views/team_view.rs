@@ -421,7 +421,13 @@ impl TeamView {
         }
         let setting = ResultSetting::load(&shared.config);
         let order = sorted_team_indices(&result.team_list, setting.sort_by_energy);
-        let short = shared.config.extra.get("pokemonList").and_then(|v| v.get("subSkillShort")).and_then(|v| v.as_bool()).unwrap_or(true);
+        let short = shared
+            .config
+            .extra
+            .get("pokemonList")
+            .and_then(|v| v.get("subSkillShort"))
+            .and_then(|v| v.as_u64().map(|n| n.min(2) as u8).or_else(|| v.as_bool().map(u8::from)))
+            .unwrap_or(1);
         let mut edit = None;
         let mut lv_change = None;
         let mut fix_change = None;

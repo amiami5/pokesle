@@ -30,6 +30,11 @@ pub fn migrate_saved(saved: &mut Value) {
     let Some(root) = saved.as_object_mut() else { return };
     let saved_version = root.get("v").and_then(|v| v.as_f64()).unwrap_or(0.0);
 
+    // 廃止した EX メインきのみが残っている場合は削除する
+    if let Some(sim) = root.get_mut("simulation").and_then(|v| v.as_object_mut()) {
+        sim.remove("fieldExMainBerry");
+    }
+
     if saved_version < FIELD_SETTING_MIGRATION_VERSION {
         migrate_field_settings(root);
     }
@@ -40,6 +45,13 @@ pub fn migrate_saved(saved: &mut Value) {
     {
         let map: Map<String, Value> = master().sub_skills.iter().filter(|s| s.next.is_some()).map(|s| (s.name.clone(), use_value.clone())).collect();
         select.insert("silverSeed".into(), Value::Object(map));
+    }
+
+    // ボックス一覧のサブスキル名省略(旧: 真偽値 -> 0/1/2)
+    if let Some(list) = root.get_mut("pokemonList").and_then(|v| v.as_object_mut())
+        && let Some(Value::Bool(b)) = list.get("subSkillShort")
+    {
+        list.insert("subSkillShort".into(), json!(u8::from(*b)));
     }
 
     // ボックス整理のミント計算(旧: useMint の真偽値)

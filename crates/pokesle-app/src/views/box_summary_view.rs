@@ -512,7 +512,7 @@ fn pokemon_info(ui: &mut egui::Ui, p: &SimPokemon) {
             foods_icons(ui, &bx.name, p.lv, &bx.food_list);
         });
     });
-    team_result::sub_skill_cell(ui, p, true);
+    team_result::sub_skill_cell(ui, p, 1);
 }
 
 #[cfg(test)]
