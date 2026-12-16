@@ -118,6 +118,9 @@ impl PokemonEdit {
         // 他の設定ポップアップと同じ別ウィンドウ。位置とサイズは覚える(追加と編集で同じ枠を使う)
         if !self.popup_opened {
             style::open_popup(ctx, POPUP_ID);
+            if self.index.is_none() {
+                style::reset_popup_scroll(ctx, POPUP_ID);
+            }
             self.popup_opened = true;
         }
         style::popup_sized(ctx, POPUP_ID, title, egui::vec2(1020.0, 760.0), |ui| {

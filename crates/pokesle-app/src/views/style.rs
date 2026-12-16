@@ -204,6 +204,17 @@ fn popup_focus_id(ctx_id: &str) -> egui::Id {
     egui::Id::new(("setting_popup_focus", ctx_id))
 }
 
+fn popup_scroll_reset_id(ctx_id: &str) -> egui::Id {
+    egui::Id::new(("setting_popup_scroll_reset", ctx_id))
+}
+
+/// ポップアップのスクロール位置を次回描画時に先頭へ戻す
+pub fn reset_popup_scroll(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| {
+        d.insert_temp(popup_scroll_reset_id(id), true);
+    });
+}
+
 /// 設定ポップアップを開く(すでに開いている場合は前面に出す)
 pub fn open_popup(ctx: &egui::Context, id: &str) {
     let was_open = is_popup_open(ctx, id);
@@ -211,6 +222,8 @@ pub fn open_popup(ctx: &egui::Context, id: &str) {
         d.insert_temp(popup_id(id), true);
         if was_open {
             d.insert_temp(popup_focus_id(id), true);
+        } else {
+            d.insert_temp(popup_scroll_reset_id(id), true);
         }
     });
     if was_open {
@@ -223,6 +236,7 @@ pub fn close_popup(ctx: &egui::Context, id: &str) {
     ctx.data_mut(|d| {
         d.remove::<bool>(popup_id(id));
         d.remove::<bool>(popup_focus_id(id));
+        d.remove::<bool>(popup_scroll_reset_id(id));
         d.remove::<Option<[f32; 4]>>(popup_geometry_id(id).with("init"));
     });
 }
@@ -254,6 +268,13 @@ pub fn popup_sized(ctx: &egui::Context, id: &str, title: &str, default_size: egu
         }
         f
     });
+    let reset_scroll = ctx.data_mut(|d| {
+        let r = d.get_temp::<bool>(popup_scroll_reset_id(id)).unwrap_or(false);
+        if r {
+            d.remove::<bool>(popup_scroll_reset_id(id));
+        }
+        r
+    });
     let saved: Option<[f32; 4]> = ctx.data_mut(|d| d.get_persisted(popup_geometry_id(id)));
     // ビルダーに渡す初期位置・サイズは開いたときの値に固定する。毎フレーム最新の保存値を渡すと、
     // 実際のウィンドウの寸法(DPI の丸め)との差で毎フレーム位置・サイズ変更を送り合い、小窓が痙攣する
@@ -278,7 +299,11 @@ pub fn popup_sized(ctx: &egui::Context, id: &str, title: &str, default_size: egu
         }
         let Some(add_contents) = contents.take() else { return };
         let body = |ui: &mut egui::Ui| {
-            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+            let mut scroll = egui::ScrollArea::both().auto_shrink([false, false]);
+            if reset_scroll {
+                scroll = scroll.vertical_scroll_offset(0.0).horizontal_scroll_offset(0.0);
+            }
+            scroll.show(ui, |ui| {
                 egui::Frame::new().inner_margin(20).show(ui, add_contents);
             });
         };
