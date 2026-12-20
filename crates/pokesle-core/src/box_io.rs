@@ -186,6 +186,7 @@ pub fn import_tsv(text: &str, cols: &TsvColumns) -> Vec<BoxPokemon> {
             next_exp: num_or_null(cell(cols.next_exp)),
             memo: Some(cell(cols.memo).to_string()).filter(|s| !s.is_empty()),
             favorite: !cell(cols.favorite).is_empty(),
+            candy_boost_target: false,
             index: 0,
         };
 

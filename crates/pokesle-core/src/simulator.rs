@@ -13,6 +13,14 @@ use crate::sim_pokemon::{BoxPokemon, FoodProb, HealEvent, SimFood, SimPokemon, S
 
 const GENKI_EFFECT: [f64; 6] = [0.0, 0.45, 0.52, 0.62, 0.71, 1.00];
 
+/// プレゼントは50%で4個。厳選でのエナジー換算とチームの獲得数で共用する。
+const PRESENT_CANDY: f64 = 4.0 * 0.5;
+
+/// ミュウの追加効果は、ゆびをふるの抽選先にかかわらず発動ごとに1回。
+fn get_mew_candy(pokemon_no: u32, activations: f64) -> f64 {
+    if pokemon_no == 151 { activations * (1.0 + 3.0 * 0.3) } else { 0.0 }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// 概算
@@ -890,6 +898,7 @@ impl PokemonSimulator {
         // スキルエナジー/日
         pokemon.skill_energy = 0.0;
         pokemon.shard = 0.0;
+        pokemon.skill_candy = get_mew_candy(pokemon.base().no, pokemon.skill_per_day);
         pokemon.cooking_chance_effect = 0.0;
         pokemon.skill_energy_map.clear();
         let mut total_cooking_power_up_effect = 0.0;
@@ -1077,8 +1086,9 @@ impl PokemonSimulator {
                 SkillKind::Present => {
                     food_get = Some(ev(|e| e.value));
                     food_get_list = Some(std::borrow::Cow::Borrowed(all_foods));
+                    pokemon.skill_candy += PRESENT_CANDY * pokemon.skill_per_day * weight;
                     if self.mode == Mode::Select {
-                        energy_per_skill += self.config.select_evaluate.energy_per_candy * 4.0;
+                        energy_per_skill += self.config.select_evaluate.energy_per_candy * PRESENT_CANDY;
                     }
                 }
                 SkillKind::BuildUp => {

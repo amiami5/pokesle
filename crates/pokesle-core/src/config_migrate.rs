@@ -54,6 +54,13 @@ pub fn migrate_saved(saved: &mut Value) {
         list.insert("subSkillShort".into(), json!(u8::from(*b)));
     }
 
+    // チーム探索精度(旧: highest -> high)
+    if let Some(ts) = root.get_mut("teamSimulation").and_then(|v| v.as_object_mut())
+        && ts.get("searchPrecision").and_then(|v| v.as_str()) == Some("highest")
+    {
+        ts.insert("searchPrecision".into(), json!("high"));
+    }
+
     // ボックス整理のミント計算(旧: useMint の真偽値)
     let cleaning_missing = root.get("pokemonList").and_then(|v| v.get("cleaning")).and_then(|v| v.get("mintCalculation")).is_none_or(Value::is_null);
     if cleaning_missing {

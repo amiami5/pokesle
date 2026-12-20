@@ -463,9 +463,43 @@ pub struct TeamRequire {
     pub type_num: HashMap<String, f64>,
 }
 
+/// チームシミュレーションのスコア配点(本家 `teamSimulation.scoreWeights`)
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamScoreWeights {
+    pub energy: f64,
+    pub cooking: f64,
+    pub shard: f64,
+    pub candy: f64,
+}
+
+impl Default for TeamScoreWeights {
+    fn default() -> Self {
+        Self { energy: 1.0, cooking: 1.0, shard: 20.0, candy: 200.0 }
+    }
+}
+
+fn default_search_mode() -> String {
+    "auto".to_string()
+}
+
+fn default_search_precision() -> String {
+    "standard".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamSimulationConfig {
+    #[serde(default)]
+    pub daily_energy: f64,
+    #[serde(default)]
+    pub score_weights: TeamScoreWeights,
+    #[serde(default = "default_search_mode")]
+    pub search_mode: String,
+    #[serde(default = "default_search_precision")]
+    pub search_precision: String,
+    #[serde(default = "default_true")]
+    pub refine_cooking: bool,
     pub max_rank_berry: f64,
     pub max_rank_food: f64,
     pub max_rank_not_support: f64,

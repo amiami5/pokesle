@@ -1,8 +1,8 @@
 {
- "upstreamCommit": "28c1ab8eaf067d046ffbac1329ac55598c1f2b91",
+ "upstreamCommit": "695a678499a0d4eb8fef479c4dd9dc518d0096d3",
  "version": {
-  "history": 2026121501,
-  "evaluate": 2026120701
+  "history": 2026122001,
+  "evaluate": 2026121601
  },
  "berries": [
   {
@@ -7662,7 +7662,7 @@
    "legend": false,
    "kaihou": false,
    "exp": 1,
-   "candyName": "サンドパン",
+   "candyName": "サンド",
    "evolve": {
     "before": "サンド",
     "lv": 17,

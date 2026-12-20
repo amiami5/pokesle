@@ -84,10 +84,13 @@ pub struct TeamResult {
     pub before_energy: Option<f64>,
     pub energy: f64,
     pub raw_energy: f64,
+    pub berry_energy: f64,
+    pub skill_energy: f64,
     pub energy_shard: f64,
     pub research_exp: f64,
     pub bonus_shard: f64,
     pub skill_shard: f64,
+    pub skill_candy: f64,
     pub today_shard: f64,
     pub today_research_exp: f64,
     pub score: f64,
@@ -520,8 +523,10 @@ impl<'a> TeamEvalEnv<'a> {
             }
         }
 
-        let mut energy = 0.0;
+        let mut berry_energy = 0.0;
+        let mut skill_energy = 0.0;
         let mut skill_shard = 0.0;
+        let mut skill_candy = 0.0;
         self.add_food_num.fill(0.0);
         let mut cooking_power_up_effect_list = [0.0_f64; 21];
         let mut total_cooking_chance_effect = 0.0;
@@ -543,13 +548,15 @@ impl<'a> TeamEvalEnv<'a> {
             if p.day_help_rate * 100.0 < ts.require.day_help_rate || p.night_help_rate * 100.0 < ts.require.night_help_rate {
                 return Ok(None);
             }
-            energy += p.b_ep_d;
-            energy += p.skill_energy_per_day;
-            skill_shard += p.shard;
+            berry_energy += p.b_ep_d * self.day_length;
+            skill_energy += p.skill_energy_per_day * self.day_length;
+            skill_shard += p.shard * self.day_length;
+            skill_candy += p.skill_candy * self.day_length;
             for f in 0..self.food_len {
                 self.add_food_num[f] += p.food_count[f];
             }
             p.shard *= self.day_length;
+            p.skill_candy *= self.day_length;
             p.skill_per_day *= self.day_length;
 
             let skill_num = (p.skill_per_day / if p.skill().kind == SkillKind::Metronome { self.metronome_len } else { 1.0 }).floor();
@@ -574,8 +581,6 @@ impl<'a> TeamEvalEnv<'a> {
         }
 
         if self.day_length != 1.0 {
-            energy *= self.day_length;
-            skill_shard *= self.day_length;
             total_cooking_chance_effect *= self.day_length;
             for x in &mut self.add_food_num {
                 *x *= self.day_length;
@@ -586,8 +591,11 @@ impl<'a> TeamEvalEnv<'a> {
         }
         self.use_food_num.fill(0.0);
 
-        self.cooking_results.clear();
+        let mut cooking_results: Vec<CookingResult> = Vec::new();
         let mut remain_food_energy = 0.0;
+        let mut total_cooking_energy = 0.0;
+        let mut selected_meals: Vec<(usize, f64, bool, usize, usize)> = Vec::new();
+        let mut saved_chance: Option<Vec<f64>> = None;
         if sim.cooking_weight > 0.0 {
             let mut selected: [Option<(usize, f64, bool, usize)>; 21] = [None; 21];
             let meal_count = self.cooking_timing_list.len();
@@ -624,6 +632,7 @@ impl<'a> TeamEvalEnv<'a> {
                     cooking::get_chance_week_effect(total_cooking_chance_effect, ts.day, self.initial_change)
                 }
             });
+            saved_chance = Some(chance.success_probability_list.clone());
 
             self.remain.clear();
             for &(f, e) in &self.foods_by_energy {
@@ -644,6 +653,7 @@ impl<'a> TeamEvalEnv<'a> {
                 } else {
                     index % 3
                 };
+                selected_meals.push((ci, pot_size, sunday, index, prob_idx));
                 if self.multi_day {
                     let mut add_food_power = 0.0;
                     if sim.remain_food_mode == 0.0 {
@@ -660,25 +670,27 @@ impl<'a> TeamEvalEnv<'a> {
                     }
                     let sp = chance.success_probability_list.get(prob_idx).copied().unwrap_or(f64::NAN) * if sunday { 2.0 } else { 1.0 } + 1.0;
                     let e = (c.fix_energy + add_food_power) * sp * sim.cooking_weight;
-                    self.cooking_results.push(CookingResult { cooking: c.index, fix_energy: c.fix_energy, energy: e, success_power: sp, add_energy: add_food_power, pot_size });
-                    energy += e;
+                    cooking_results.push(CookingResult { cooking: c.index, fix_energy: c.fix_energy, energy: e, success_power: sp, add_energy: add_food_power, pot_size });
+                    total_cooking_energy += e;
                 } else {
                     let sp = chance.success_probability_list.get(prob_idx).copied().unwrap_or(f64::NAN) * if sunday { 2.0 } else { 1.0 } + 1.0;
                     let e = c.fix_energy * sp * sim.cooking_weight;
-                    self.cooking_results.push(CookingResult { cooking: c.index, fix_energy: c.fix_energy, energy: e, success_power: sp, add_energy: 0.0, pot_size });
-                    energy += e;
+                    cooking_results.push(CookingResult { cooking: c.index, fix_energy: c.fix_energy, energy: e, success_power: sp, add_energy: 0.0, pot_size });
+                    total_cooking_energy += e;
                 }
             }
             if sim.remain_food_mode == 1.0 {
                 remain_food_energy = self.remain[remain_pos..]
                     .iter()
                     .fold(0.0, |s, &(f, _, _)| s + self.food_energy_map[f].unwrap_or(0.0) * self.add_food_num[f] * sim.remain_food_rate);
-                energy += remain_food_energy;
             }
         }
+        self.cooking_results = cooking_results;
 
-        let raw_energy = energy;
-        energy *= (100.0 + sim.field_bonus()) / 100.0;
+        let field_bonus = sim.field_bonus();
+        let non_cooking_energy = berry_energy + skill_energy;
+        let raw_energy = non_cooking_energy + remain_food_energy + total_cooking_energy;
+        let energy = raw_energy * (100.0 + field_bonus) / 100.0;
         if energy.is_nan() {
             return Err("計算ロジックに誤りが見つかりました".into());
         }
@@ -693,17 +705,16 @@ impl<'a> TeamEvalEnv<'a> {
                 base_energy_shard = energy * avg_days * research_shard_per_energy;
                 energy_shard = base_energy_shard * research_shard_rate;
                 research_exp = if rrm { base_energy_shard * 0.5 } else { 0.0 };
-                let before = ts.before_energy.unwrap_or(0.0);
+                let before = ts.before_energy.unwrap_or(ts.daily_energy);
                 let base_today_shard = (before * self.day_length.ceil() + energy * avg_days) * research_shard_per_energy;
                 today_shard = base_today_shard * research_shard_rate;
                 today_research_exp = if rrm { base_today_shard * 0.5 } else { 0.0 };
             } else {
-                let shard_energy = energy * (7.0 - day);
-                base_energy_shard = shard_energy * research_shard_per_energy;
+                base_energy_shard = energy * (7.0 - day) * research_shard_per_energy;
                 energy_shard = base_energy_shard * research_shard_rate;
                 research_exp = if rrm { base_energy_shard * 0.5 } else { 0.0 };
-                let before = ts.before_energy.unwrap_or(0.0);
-                let base_today_shard = (before + energy) * research_shard_per_energy;
+                let daily_energy = ts.before_energy.unwrap_or(ts.daily_energy);
+                let base_today_shard = (daily_energy * day + energy) * research_shard_per_energy;
                 today_shard = base_today_shard * research_shard_rate;
                 today_research_exp = if rrm { base_today_shard * 0.5 } else { 0.0 };
             }
@@ -715,17 +726,111 @@ impl<'a> TeamEvalEnv<'a> {
             today_research_exp = research_exp;
         }
         let bonus_shard = today_shard * shard_bonus_count * 0.06 + today_research_exp * research_count * 0.09;
-        let event_shard = energy_shard - base_energy_shard;
-        let shard_rate = if base_energy_shard + research_exp > 0.0 {
-            (event_shard + bonus_shard + skill_shard) / (base_energy_shard + research_exp)
-        } else {
-            0.0
-        };
-        let score = energy * (shard_rate * sim.shard_weight / 100.0 + 1.0);
+        let w = ts.score_weights;
+        let cooking_score = (total_cooking_energy + remain_food_energy) * w.cooking;
+        let score = ((non_cooking_energy * w.energy + cooking_score) * (100.0 + field_bonus)) / 100.0
+            + (bonus_shard + skill_shard) * w.shard
+            + skill_candy * w.candy;
 
         let rank_value = if self.sort_by_energy { energy } else { score };
         if border_score >= rank_value {
             return Ok(None);
+        }
+
+        let (mut energy, mut raw_energy, mut energy_shard, mut research_exp, mut today_shard, mut today_research_exp, mut bonus_shard, mut score, mut remain_food_energy) =
+            (energy, raw_energy, energy_shard, research_exp, today_shard, today_research_exp, bonus_shard, score, remain_food_energy);
+
+        if sim.cooking_weight > 0.0
+            && ts.search_mode == "auto"
+            && ts.refine_cooking
+            && selected_meals.len() > 1
+            && let Some(prob_list) = &saved_chance
+        {
+            // 通常の献立を必ず残し、追加食材や残り食材まで計算して改善した場合だけ採用する。
+            let mut stock = self.default_food_num.clone();
+            for f in 0..self.food_len {
+                stock[f] += self.add_food_num[f];
+            }
+            if let Some((alt_meals, alt_stock)) = alternative_meals(&selected_meals, &self.target_cooking_list, stock, prob_list) {
+                let mut remain_list: Vec<(usize, f64, f64)> = self.foods_by_energy.iter().map(|&(f, e)| (f, alt_stock[f], e)).collect();
+                let mut remain_pos = 0usize;
+                let mut other_list: Vec<CookingResult> = Vec::with_capacity(alt_meals.len());
+                let mut other_total = 0.0;
+                for &(ci, pot_size, sunday, _index, prob_idx) in &alt_meals {
+                    let c = &self.target_cooking_list[ci];
+                    let cooking = c.cooking();
+                    let mut pot_remain = pot_size - cooking.food_num;
+                    let mut add_food_power = 0.0;
+                    if self.multi_day && sim.remain_food_mode == 0.0 {
+                        while pot_remain > 0.0 && remain_pos < remain_list.len() {
+                            let r = &mut remain_list[remain_pos];
+                            let num = js::min(pot_remain, r.1);
+                            pot_remain -= num;
+                            r.1 -= num;
+                            add_food_power += r.2 * if Some(r.0) == self.event_food_idx { 1.5 } else { 1.0 } * num;
+                            if r.1 <= 0.0 {
+                                remain_pos += 1;
+                            }
+                        }
+                    }
+                    let sp = prob_list.get(prob_idx).copied().unwrap_or(f64::NAN) * if sunday { 2.0 } else { 1.0 } + 1.0;
+                    let e = (c.fix_energy + add_food_power) * sp * sim.cooking_weight;
+                    other_list.push(CookingResult { cooking: c.index, fix_energy: c.fix_energy, energy: e, success_power: sp, add_energy: add_food_power, pot_size });
+                    other_total += e;
+                }
+                let other_remain = if sim.remain_food_mode == 1.0 {
+                    remain_list[remain_pos..]
+                        .iter()
+                        .fold(0.0, |s, &(f, _, _)| s + self.food_energy_map[f].unwrap_or(0.0) * self.add_food_num[f] * sim.remain_food_rate)
+                } else {
+                    0.0
+                };
+                if other_total + other_remain > total_cooking_energy + remain_food_energy {
+                    self.cooking_results = other_list;
+                    total_cooking_energy = other_total;
+                    remain_food_energy = other_remain;
+                    self.food_num = alt_stock;
+                    self.use_food_num.fill(0.0);
+                    for &(ci, _, _, _, _) in &alt_meals {
+                        for cf in &self.target_cooking_list[ci].cooking().food_list {
+                            self.use_food_num[cf.food] += cf.num;
+                        }
+                    }
+                    raw_energy = non_cooking_energy + remain_food_energy + total_cooking_energy;
+                    energy = raw_energy * (100.0 + field_bonus) / 100.0;
+                    if let Some(day) = ts.day {
+                        if self.multi_day {
+                            let avg_days = (self.day_length + 1.0) / 2.0;
+                            let base_e = energy * avg_days * research_shard_per_energy;
+                            energy_shard = base_e * research_shard_rate;
+                            research_exp = if rrm { base_e * 0.5 } else { 0.0 };
+                            let before = ts.before_energy.unwrap_or(ts.daily_energy);
+                            let base_t = (before * self.day_length.ceil() + energy * avg_days) * research_shard_per_energy;
+                            today_shard = base_t * research_shard_rate;
+                            today_research_exp = if rrm { base_t * 0.5 } else { 0.0 };
+                        } else {
+                            let base_e = energy * (7.0 - day) * research_shard_per_energy;
+                            energy_shard = base_e * research_shard_rate;
+                            research_exp = if rrm { base_e * 0.5 } else { 0.0 };
+                            let daily_energy = ts.before_energy.unwrap_or(ts.daily_energy);
+                            let base_t = (daily_energy * day + energy) * research_shard_per_energy;
+                            today_shard = base_t * research_shard_rate;
+                            today_research_exp = if rrm { base_t * 0.5 } else { 0.0 };
+                        }
+                    } else {
+                        let base_e = energy * 4.0 * research_shard_per_energy;
+                        energy_shard = base_e * research_shard_rate;
+                        today_shard = energy_shard;
+                        research_exp = if rrm { base_e * 0.5 } else { 0.0 };
+                        today_research_exp = research_exp;
+                    }
+                    bonus_shard = today_shard * shard_bonus_count * 0.06 + today_research_exp * research_count * 0.09;
+                    let cooking_score = (total_cooking_energy + remain_food_energy) * w.cooking;
+                    score = ((non_cooking_energy * w.energy + cooking_score) * (100.0 + field_bonus)) / 100.0
+                        + (bonus_shard + skill_shard) * w.shard
+                        + skill_candy * w.candy;
+                }
+            }
         }
 
         let mut list: Vec<TeamMember> = members
@@ -736,6 +841,8 @@ impl<'a> TeamEvalEnv<'a> {
                 p.other_heal_list.clear();
                 p.sanitize_non_finite();
                 if self.day_length != 1.0 {
+                    p.b_ep_d *= self.day_length;
+                    p.skill_energy_per_day *= self.day_length;
                     for x in &mut p.food_count {
                         *x *= self.day_length;
                     }
@@ -760,10 +867,13 @@ impl<'a> TeamEvalEnv<'a> {
             before_energy: ts.before_energy,
             energy,
             raw_energy,
+            berry_energy,
+            skill_energy,
             energy_shard,
             research_exp,
             bonus_shard,
             skill_shard,
+            skill_candy,
             today_shard,
             today_research_exp,
             score,
@@ -785,6 +895,55 @@ impl<'a> TeamEvalEnv<'a> {
             cooking_list: self.cooking_results.clone(),
         }))
     }
+}
+
+/// 本家 `models/simulation/team-meals.ts` の `alternativeMeals`
+/// 鍋容量と大成功倍率はチーム計算で確定済み。残り食材の異なる献立を最大12件残す。
+fn alternative_meals(
+    original: &[(usize, f64, bool, usize, usize)],
+    recipes: &[EvaluatedCooking],
+    stock: Vec<f64>,
+    prob_list: &[f64],
+) -> Option<(Vec<(usize, f64, bool, usize, usize)>, Vec<f64>)> {
+    struct Plan {
+        meals: Vec<(usize, f64, bool, usize, usize)>,
+        stock: Vec<f64>,
+        energy: f64,
+    }
+    let mut plans = vec![Plan { meals: Vec::with_capacity(original.len()), stock, energy: 0.0 }];
+    for &(_orig_ci, pot_size, sunday, index, prob_idx) in original {
+        let mut next: HashMap<Vec<u64>, Plan> = HashMap::new();
+        let rate = prob_list.get(prob_idx).copied().unwrap_or(f64::NAN) * if sunday { 2.0 } else { 1.0 } + 1.0;
+        for plan in &plans {
+            for (ci, c) in recipes.iter().enumerate() {
+                let cooking = c.cooking();
+                if cooking.food_num > pot_size || !cooking.food_list.iter().all(|f| plan.stock[f.food] >= f.num) {
+                    continue;
+                }
+                let mut left = plan.stock.clone();
+                for f in &cooking.food_list {
+                    left[f.food] -= f.num;
+                }
+                let energy = plan.energy + c.fix_energy * rate;
+                let key: Vec<u64> = left.iter().map(|&v| if v == 0.0 { 0.0_f64.to_bits() } else { v.to_bits() }).collect();
+                if next.get(&key).is_some_and(|p| p.energy >= energy) {
+                    continue;
+                }
+                let mut meals = plan.meals.clone();
+                meals.push((ci, pot_size, sunday, index, prob_idx));
+                next.insert(key, Plan { meals, stock: left, energy });
+            }
+        }
+        let mut list: Vec<Plan> = next.into_values().collect();
+        list.sort_by(|a, b| b.energy.total_cmp(&a.energy));
+        list.truncate(12);
+        plans = list;
+        if plans.is_empty() {
+            return None;
+        }
+    }
+    let best = plans.into_iter().next()?;
+    Some((best.meals, best.stock))
 }
 
 /// 本家 team-simulator の 'simulate'(Worker 1つ分)

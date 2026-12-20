@@ -32,6 +32,8 @@ pub struct BoxPokemon {
     pub memo: Option<String>,
     #[serde(default)]
     pub favorite: bool,
+    #[serde(default)]
+    pub candy_boost_target: bool,
     /// ボックス内の位置(保存時は含めない)
     #[serde(default, skip_serializing)]
     pub index: usize,
@@ -117,6 +119,7 @@ pub struct SimPokemon {
     pub support_energy_per_day: f64,
     pub support_shard_per_day: f64,
     pub shard: f64,
+    pub skill_candy: f64,
 
     pub berry_num: f64,
     pub berry_energy: f64,
@@ -221,7 +224,7 @@ impl SimPokemon {
         let fields = [
             &mut self.lv, &mut self.use_shard, &mut self.use_candy, &mut self.cooking_power_up_effect,
             &mut self.cooking_chance_effect, &mut self.support_energy_per_day, &mut self.support_shard_per_day,
-            &mut self.shard, &mut self.berry_num, &mut self.berry_energy, &mut self.berry_rate,
+            &mut self.shard, &mut self.skill_candy, &mut self.berry_num, &mut self.berry_energy, &mut self.berry_rate,
             &mut self.b_ep_h4_spt, &mut self.b_ep_h, &mut self.food_rate, &mut self.food_num, &mut self.f_ep_h,
             &mut self.pickup_energy_per_help, &mut self.bag, &mut self.bag_full_help_num, &mut self.fixed_skill_lv,
             &mut self.skill_rate, &mut self.skill_ceil, &mut self.ceil_skill_rate, &mut self.nature_genki_multiplier,

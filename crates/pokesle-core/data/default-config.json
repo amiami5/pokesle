@@ -58,7 +58,9 @@
         "fix": true,
         "favorite": false
        },
-       "visibility": {},
+       "visibility": {
+        "candyBoostTarget": false
+       },
        "groupVisibility": {
         "boxInfo": false,
         "pokedex": false,
@@ -146,7 +148,9 @@
         "fix": true,
         "favorite": true
        },
-       "visibility": {},
+       "visibility": {
+        "candyBoostTarget": false
+       },
        "groupVisibility": {
         "boxInfo": false,
         "pokedex": true,
@@ -234,7 +238,9 @@
         "fix": true,
         "favorite": false
        },
-       "visibility": {},
+       "visibility": {
+        "candyBoostTarget": true
+       },
        "groupVisibility": {
         "boxInfo": false,
         "pokedex": false,
@@ -322,7 +328,9 @@
         "fix": true,
         "favorite": false
        },
-       "visibility": {},
+       "visibility": {
+        "candyBoostTarget": false
+       },
        "groupVisibility": {
         "boxInfo": false,
         "pokedex": false,
@@ -434,7 +442,8 @@
    "training": 16,
    "nextExp": 17,
    "memo": 18,
-   "favorite": 19
+   "favorite": 19,
+   "candyBoostTarget": 20
   },
   "gs": {
    "url": null,
@@ -989,6 +998,16 @@
   }
  },
  "teamSimulation": {
+  "dailyEnergy": 0,
+  "scoreWeights": {
+   "energy": 1,
+   "cooking": 1,
+   "shard": 20,
+   "candy": 200
+  },
+  "searchMode": "auto",
+  "searchPrecision": "standard",
+  "refineCooking": true,
   "maxRankBerry": 5,
   "maxRankFood": 10,
   "maxRankNotSupport": 20,
