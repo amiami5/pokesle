@@ -1,8 +1,8 @@
 {
- "upstreamCommit": "695a678499a0d4eb8fef479c4dd9dc518d0096d3",
+ "upstreamCommit": "93e0d58a4d34feb5c1fb92991c1df79c88212cfc",
  "version": {
-  "history": 2026122001,
-  "evaluate": 2026121601
+  "history": 2026122201,
+  "evaluate": 2026122101
  },
  "berries": [
   {
@@ -26050,6 +26050,104 @@
    "isLast": false
   },
   {
+   "name": "リオル(ホリデー)",
+   "no": 447,
+   "specialty": "スキル",
+   "berry": "クラボ",
+   "foodList": [
+    {
+     "name": "ひとくちナッツ",
+     "numList": [
+      1,
+      2,
+      4
+     ]
+    },
+    {
+     "name": "ほっこりポテト",
+     "numList": [
+      null,
+      2,
+      3
+     ]
+    },
+    {
+     "name": "とくせんエッグ",
+     "numList": [
+      null,
+      null,
+      4
+     ]
+    }
+   ],
+   "skill": "おてつだいカバーS",
+   "help": 2900,
+   "bag": 18,
+   "foodRate": 0.258,
+   "skillRate": 0.045,
+   "legend": false,
+   "kaihou": false,
+   "exp": 1,
+   "candyName": "ルカリオ",
+   "evolve": {
+    "before": null,
+    "lv": null,
+    "candy": null,
+    "itemList": [
+     ""
+    ],
+    "sleep": null
+   },
+   "fieldList": [
+    {
+     "name": "ワカクサ本島",
+     "type": "ぐっすり"
+    },
+    {
+     "name": "ワカクサ本島EX",
+     "type": "ぐっすり"
+    }
+   ],
+   "fp": 5,
+   "order": 195,
+   "type": "かくとう",
+   "foodNameList": [
+    "ひとくちナッツ",
+    "ほっこりポテト",
+    "とくせんエッグ"
+   ],
+   "foodNumListMap": {
+    "ひとくちナッツ": [
+     1,
+     2,
+     4
+    ],
+    "ほっこりポテト": [
+     null,
+     2,
+     3
+    ],
+    "とくせんエッグ": [
+     null,
+     null,
+     4
+    ]
+   },
+   "afterList": [
+    "リオル(ホリデー)"
+   ],
+   "evolveLv": 1,
+   "remainEvolveLv": 0,
+   "evolveCandyMap": {
+    "リオル(ホリデー)": 0
+   },
+   "requireSleep": {
+    "リオル(ホリデー)": false
+   },
+   "seed": "リオル(ホリデー)",
+   "isLast": true
+  },
+  {
    "name": "ルカリオ",
    "no": 448,
    "specialty": "スキル",
@@ -26105,7 +26203,7 @@
     }
    ],
    "fp": 20,
-   "order": 195,
+   "order": 196,
    "type": "かくとう",
    "foodNameList": [
     "ピュアなオイル",
@@ -26201,7 +26299,7 @@
     }
    ],
    "fp": 5,
-   "order": 196,
+   "order": 197,
    "type": "どく",
    "foodNameList": [
     "ピュアなオイル",
@@ -26289,7 +26387,7 @@
     }
    ],
    "fp": 12,
-   "order": 197,
+   "order": 198,
    "type": "どく",
    "foodNameList": [
     "ピュアなオイル",
@@ -26383,7 +26481,7 @@
     }
    ],
    "fp": 5,
-   "order": 198,
+   "order": 199,
    "type": "こおり",
    "foodNameList": [
     "あんみんトマト",
@@ -26481,7 +26579,7 @@
     }
    ],
    "fp": 12,
-   "order": 199,
+   "order": 200,
    "type": "こおり",
    "foodNameList": [
     "あんみんトマト",
@@ -26585,7 +26683,7 @@
     }
    ],
    "fp": 20,
-   "order": 200,
+   "order": 201,
    "type": "あく",
    "foodNameList": [
     "マメミート",
@@ -26681,7 +26779,7 @@
     }
    ],
    "fp": 22,
-   "order": 201,
+   "order": 202,
    "type": "はがね",
    "foodNameList": [
     "ピュアなオイル",
@@ -26777,7 +26875,7 @@
     }
    ],
    "fp": 22,
-   "order": 202,
+   "order": 203,
    "type": "フェアリー",
    "foodNameList": [
     "とくせんエッグ",
@@ -26883,7 +26981,7 @@
     }
    ],
    "fp": 20,
-   "order": 203,
+   "order": 204,
    "type": "くさ",
    "foodNameList": [
     "モーモーミルク",
@@ -26987,7 +27085,7 @@
     }
    ],
    "fp": 20,
-   "order": 204,
+   "order": 205,
    "type": "こおり",
    "foodNameList": [
     "モーモーミルク",
@@ -27087,7 +27185,7 @@
     }
    ],
    "fp": 20,
-   "order": 205,
+   "order": 206,
    "type": "かくとう",
    "foodNameList": [
     "とくせんリンゴ",
@@ -27197,7 +27295,7 @@
     }
    ],
    "fp": 30,
-   "order": 206,
+   "order": 207,
    "type": "エスパー",
    "foodNameList": [
     "あったかジンジャー",
@@ -27326,7 +27424,7 @@
    },
    "fieldList": [],
    "fp": 30,
-   "order": 207,
+   "order": 208,
    "type": "あく",
    "foodNameList": [
     "マメミート",
@@ -27458,7 +27556,7 @@
     }
    ],
    "fp": 5,
-   "order": 208,
+   "order": 209,
    "type": "エスパー",
    "foodNameList": [
     "モーモーミルク",
@@ -27560,7 +27658,7 @@
     }
    ],
    "fp": 20,
-   "order": 209,
+   "order": 210,
    "type": "エスパー",
    "foodNameList": [
     "モーモーミルク",
@@ -27672,7 +27770,7 @@
     }
    ],
    "fp": 5,
-   "order": 210,
+   "order": 211,
    "type": "フェアリー",
    "foodNameList": [
     "ひとくちナッツ",
@@ -27782,7 +27880,7 @@
     }
    ],
    "fp": 20,
-   "order": 211,
+   "order": 212,
    "type": "フェアリー",
    "foodNameList": [
     "ひとくちナッツ",
@@ -27878,7 +27976,7 @@
     }
    ],
    "fp": 5,
-   "order": 212,
+   "order": 213,
    "type": "むし",
    "foodNameList": [
     "つやつやアボカド",
@@ -27972,7 +28070,7 @@
     }
    ],
    "fp": 12,
-   "order": 213,
+   "order": 214,
    "type": "むし",
    "foodNameList": [
     "つやつやアボカド",
@@ -28084,7 +28182,7 @@
     }
    ],
    "fp": 5,
-   "order": 214,
+   "order": 215,
    "type": "どく",
    "foodNameList": [
     "あじわいキノコ",
@@ -28194,7 +28292,7 @@
     }
    ],
    "fp": 12,
-   "order": 215,
+   "order": 216,
    "type": "どく",
    "foodNameList": [
     "あじわいキノコ",
@@ -28306,7 +28404,7 @@
     }
    ],
    "fp": 5,
-   "order": 216,
+   "order": 217,
    "type": "ひこう",
    "foodNameList": [
     "マメミート",
@@ -28412,7 +28510,7 @@
     }
    ],
    "fp": 12,
-   "order": 217,
+   "order": 218,
    "type": "ひこう",
    "foodNameList": [
     "マメミート",
@@ -28520,7 +28618,7 @@
     }
    ],
    "fp": 5,
-   "order": 218,
+   "order": 219,
    "type": "いわ",
    "foodNameList": [
     "マメミート",
@@ -28626,7 +28724,7 @@
     }
    ],
    "fp": 20,
-   "order": 219,
+   "order": 220,
    "type": "いわ",
    "foodNameList": [
     "マメミート",
@@ -28730,7 +28828,7 @@
     }
    ],
    "fp": 20,
-   "order": 220,
+   "order": 221,
    "type": "フェアリー",
    "foodNameList": [
     "モーモーミルク",
@@ -28842,7 +28940,7 @@
     }
    ],
    "fp": 16,
-   "order": 221,
+   "order": 222,
    "type": "ひこう",
    "foodNameList": [
     "げきからハーブ",
@@ -28948,7 +29046,7 @@
     }
    ],
    "fp": 16,
-   "order": 222,
+   "order": 223,
    "type": "でんき",
    "foodNameList": [
     "とくせんリンゴ",
@@ -29050,7 +29148,7 @@
     }
    ],
    "fp": 5,
-   "order": 223,
+   "order": 224,
    "type": "ゴースト",
    "foodNameList": [
     "ずっしりカボチャ",
@@ -29152,7 +29250,7 @@
     }
    ],
    "fp": 5,
-   "order": 224,
+   "order": 225,
    "type": "ゴースト",
    "foodNameList": [
     "ずっしりカボチャ",
@@ -29254,7 +29352,7 @@
     }
    ],
    "fp": 5,
-   "order": 225,
+   "order": 226,
    "type": "ゴースト",
    "foodNameList": [
     "ずっしりカボチャ",
@@ -29356,7 +29454,7 @@
     }
    ],
    "fp": 5,
-   "order": 226,
+   "order": 227,
    "type": "ゴースト",
    "foodNameList": [
     "ずっしりカボチャ",
@@ -29458,7 +29556,7 @@
     }
    ],
    "fp": 20,
-   "order": 227,
+   "order": 228,
    "type": "ゴースト",
    "foodNameList": [
     "ずっしりカボチャ",
@@ -29562,7 +29660,7 @@
     }
    ],
    "fp": 20,
-   "order": 228,
+   "order": 229,
    "type": "ゴースト",
    "foodNameList": [
     "ずっしりカボチャ",
@@ -29666,7 +29764,7 @@
     }
    ],
    "fp": 20,
-   "order": 229,
+   "order": 230,
    "type": "ゴースト",
    "foodNameList": [
     "ずっしりカボチャ",
@@ -29770,7 +29868,7 @@
     }
    ],
    "fp": 20,
-   "order": 230,
+   "order": 231,
    "type": "ゴースト",
    "foodNameList": [
     "ずっしりカボチャ",
@@ -29878,7 +29976,7 @@
     }
    ],
    "fp": 5,
-   "order": 231,
+   "order": 232,
    "type": "ドラゴン",
    "foodNameList": [
     "とくせんリンゴ",
@@ -29984,7 +30082,7 @@
     }
    ],
    "fp": 12,
-   "order": 232,
+   "order": 233,
    "type": "ドラゴン",
    "foodNameList": [
     "とくせんリンゴ",
@@ -30084,7 +30182,7 @@
     }
    ],
    "fp": 5,
-   "order": 233,
+   "order": 234,
    "type": "むし",
    "foodNameList": [
     "めざましコーヒー",
@@ -30182,7 +30280,7 @@
     }
    ],
    "fp": 12,
-   "order": 234,
+   "order": 235,
    "type": "むし",
    "foodNameList": [
     "めざましコーヒー",
@@ -30282,7 +30380,7 @@
     }
    ],
    "fp": 22,
-   "order": 235,
+   "order": 236,
    "type": "むし",
    "foodNameList": [
     "めざましコーヒー",
@@ -30388,7 +30486,7 @@
     }
    ],
    "fp": 5,
-   "order": 236,
+   "order": 237,
    "type": "フェアリー",
    "foodNameList": [
     "あまいミツ",
@@ -30490,7 +30588,7 @@
     }
    ],
    "fp": 12,
-   "order": 237,
+   "order": 238,
    "type": "フェアリー",
    "foodNameList": [
     "あまいミツ",
@@ -30586,7 +30684,7 @@
     }
    ],
    "fp": 5,
-   "order": 238,
+   "order": 239,
    "type": "かくとう",
    "foodNameList": [
     "ワカクサコーン",
@@ -30680,7 +30778,7 @@
     }
    ],
    "fp": 12,
-   "order": 239,
+   "order": 240,
    "type": "かくとう",
    "foodNameList": [
     "ワカクサコーン",
@@ -30788,7 +30886,7 @@
     }
    ],
    "fp": 16,
-   "order": 240,
+   "order": 241,
    "type": "フェアリー",
    "foodNameList": [
     "ワカクサコーン",
@@ -30894,7 +30992,7 @@
     }
    ],
    "fp": 16,
-   "order": 241,
+   "order": 242,
    "type": "はがね",
    "foodNameList": [
     "モーモーミルク",
@@ -30996,7 +31094,7 @@
     }
    ],
    "fp": 16,
-   "order": 242,
+   "order": 243,
    "type": "ゴースト",
    "foodNameList": [
     "とくせんリンゴ",
@@ -31106,7 +31204,7 @@
     }
    ],
    "fp": 16,
-   "order": 243,
+   "order": 244,
    "type": "ドラゴン",
    "foodNameList": [
     "ワカクサ大豆",
@@ -31216,7 +31314,7 @@
     }
    ],
    "fp": 16,
-   "order": 244,
+   "order": 245,
    "type": "ひこう",
    "foodNameList": [
     "ピュアなオイル",
@@ -31322,7 +31420,7 @@
     }
    ],
    "fp": 5,
-   "order": 245,
+   "order": 246,
    "type": "どく",
    "foodNameList": [
     "モーモーミルク",
@@ -31425,7 +31523,7 @@
     }
    ],
    "fp": 20,
-   "order": 246,
+   "order": 247,
    "type": "どく",
    "foodNameList": [
     "モーモーミルク",
@@ -31529,7 +31627,7 @@
     }
    ],
    "fp": 20,
-   "order": 247,
+   "order": 248,
    "type": "どく",
    "foodNameList": [
     "モーモーミルク",
@@ -31566,6 +31664,212 @@
     "エレズン": false
    },
    "seed": "エレズン",
+   "remainEvolveLv": 0,
+   "isLast": true
+  },
+  {
+   "name": "ユキハミ",
+   "no": 872,
+   "specialty": "スキル",
+   "berry": "チーゴ",
+   "foodList": [
+    {
+     "name": "めざましコーヒー",
+     "numList": [
+      1,
+      2,
+      4
+     ]
+    },
+    {
+     "name": "ひとくちナッツ",
+     "numList": [
+      null,
+      3,
+      5
+     ]
+    },
+    {
+     "name": "あまいミツ",
+     "numList": [
+      null,
+      null,
+      5
+     ]
+    }
+   ],
+   "skill": "げんきオールS",
+   "help": 5800,
+   "bag": 8,
+   "foodRate": 0.154,
+   "skillRate": 0.046,
+   "legend": false,
+   "kaihou": false,
+   "exp": 1,
+   "candyName": "ユキハミ",
+   "evolve": {
+    "before": null,
+    "lv": null,
+    "candy": null,
+    "itemList": [
+     ""
+    ],
+    "sleep": null
+   },
+   "fieldList": [
+    {
+     "name": "ワカクサ本島",
+     "type": "うとうと"
+    },
+    {
+     "name": "ウノハナ雪原",
+     "type": "うとうと"
+    },
+    {
+     "name": "ワカクサ本島EX",
+     "type": "うとうと"
+    }
+   ],
+   "fp": 5,
+   "order": 249,
+   "type": "こおり",
+   "foodNameList": [
+    "めざましコーヒー",
+    "ひとくちナッツ",
+    "あまいミツ"
+   ],
+   "foodNumListMap": {
+    "めざましコーヒー": [
+     1,
+     2,
+     4
+    ],
+    "ひとくちナッツ": [
+     null,
+     3,
+     5
+    ],
+    "あまいミツ": [
+     null,
+     null,
+     5
+    ]
+   },
+   "afterList": [
+    "モスノウ"
+   ],
+   "evolveLv": 1,
+   "remainEvolveLv": 1,
+   "evolveCandyMap": {
+    "ユキハミ": 0
+   },
+   "requireSleep": {
+    "ユキハミ": false
+   },
+   "seed": "ユキハミ",
+   "isLast": false
+  },
+  {
+   "name": "モスノウ",
+   "no": 873,
+   "specialty": "スキル",
+   "berry": "チーゴ",
+   "foodList": [
+    {
+     "name": "めざましコーヒー",
+     "numList": [
+      1,
+      2,
+      4
+     ]
+    },
+    {
+     "name": "ひとくちナッツ",
+     "numList": [
+      null,
+      3,
+      5
+     ]
+    },
+    {
+     "name": "あまいミツ",
+     "numList": [
+      null,
+      null,
+      5
+     ]
+    }
+   ],
+   "skill": "げんきオールS",
+   "help": 3100,
+   "bag": 21,
+   "foodRate": 0.176,
+   "skillRate": 0.051,
+   "legend": false,
+   "kaihou": false,
+   "exp": 1,
+   "candyName": "ユキハミ",
+   "evolve": {
+    "before": "ユキハミ",
+    "lv": null,
+    "candy": 80,
+    "itemList": [
+     ""
+    ],
+    "sleep": 150
+   },
+   "fieldList": [
+    {
+     "name": "ワカクサ本島",
+     "type": "うとうと"
+    },
+    {
+     "name": "ウノハナ雪原",
+     "type": "うとうと"
+    },
+    {
+     "name": "ワカクサ本島EX",
+     "type": "うとうと"
+    }
+   ],
+   "fp": 20,
+   "order": 250,
+   "type": "こおり",
+   "foodNameList": [
+    "めざましコーヒー",
+    "ひとくちナッツ",
+    "あまいミツ"
+   ],
+   "foodNumListMap": {
+    "めざましコーヒー": [
+     1,
+     2,
+     4
+    ],
+    "ひとくちナッツ": [
+     null,
+     3,
+     5
+    ],
+    "あまいミツ": [
+     null,
+     null,
+     5
+    ]
+   },
+   "afterList": [
+    "モスノウ"
+   ],
+   "evolveLv": 2,
+   "evolveCandyMap": {
+    "モスノウ": 0,
+    "ユキハミ": 80
+   },
+   "requireSleep": {
+    "モスノウ": false,
+    "ユキハミ": true
+   },
+   "seed": "ユキハミ",
    "remainEvolveLv": 0,
    "isLast": true
   },
@@ -31633,7 +31937,7 @@
     }
    ],
    "fp": 5,
-   "order": 248,
+   "order": 251,
    "type": "くさ",
    "foodNameList": [
     "ほっこりポテト",
@@ -31735,7 +32039,7 @@
     }
    ],
    "fp": 12,
-   "order": 249,
+   "order": 252,
    "type": "くさ",
    "foodNameList": [
     "ほっこりポテト",
@@ -31839,7 +32143,7 @@
     }
    ],
    "fp": 20,
-   "order": 250,
+   "order": 253,
    "type": "あく",
    "foodNameList": [
     "ほっこりポテト",
@@ -31949,7 +32253,7 @@
     }
    ],
    "fp": 5,
-   "order": 251,
+   "order": 254,
    "type": "ほのお",
    "foodNameList": [
     "とくせんリンゴ",
@@ -32051,7 +32355,7 @@
     }
    ],
    "fp": 12,
-   "order": 252,
+   "order": 255,
    "type": "ほのお",
    "foodNameList": [
     "とくせんリンゴ",
@@ -32155,7 +32459,7 @@
     }
    ],
    "fp": 20,
-   "order": 253,
+   "order": 256,
    "type": "ゴースト",
    "foodNameList": [
     "とくせんリンゴ",
@@ -32261,7 +32565,7 @@
     }
    ],
    "fp": 5,
-   "order": 254,
+   "order": 257,
    "type": "みず",
    "foodNameList": [
     "ワカクサ大豆",
@@ -32359,7 +32663,7 @@
     }
    ],
    "fp": 12,
-   "order": 255,
+   "order": 258,
    "type": "みず",
    "foodNameList": [
     "ワカクサ大豆",
@@ -32459,7 +32763,7 @@
     }
    ],
    "fp": 20,
-   "order": 256,
+   "order": 259,
    "type": "かくとう",
    "foodNameList": [
     "ワカクサ大豆",
@@ -32569,7 +32873,7 @@
     }
    ],
    "fp": 5,
-   "order": 257,
+   "order": 260,
    "type": "でんき",
    "foodNameList": [
     "リラックスカカオ",
@@ -32671,7 +32975,7 @@
     }
    ],
    "fp": 12,
-   "order": 258,
+   "order": 261,
    "type": "でんき",
    "foodNameList": [
     "リラックスカカオ",
@@ -32775,7 +33079,7 @@
     }
    ],
    "fp": 22,
-   "order": 259,
+   "order": 262,
    "type": "でんき",
    "foodNameList": [
     "リラックスカカオ",
@@ -32868,7 +33172,7 @@
    },
    "fieldList": [],
    "fp": 5,
-   "order": 260,
+   "order": 263,
    "type": "フェアリー",
    "foodNameList": [
     "あんみんトマト",
@@ -32957,7 +33261,7 @@
    },
    "fieldList": [],
    "fp": 12,
-   "order": 261,
+   "order": 264,
    "type": "フェアリー",
    "foodNameList": [
     "あんみんトマト",
@@ -33048,7 +33352,7 @@
    },
    "fieldList": [],
    "fp": 20,
-   "order": 262,
+   "order": 265,
    "type": "フェアリー",
    "foodNameList": [
     "あんみんトマト",
@@ -33154,7 +33458,7 @@
     }
    ],
    "fp": 5,
-   "order": 263,
+   "order": 266,
    "type": "こおり",
    "foodNameList": [
     "ほっこりポテト",
@@ -33252,7 +33556,7 @@
     }
    ],
    "fp": 20,
-   "order": 264,
+   "order": 267,
    "type": "こおり",
    "foodNameList": [
     "ほっこりポテト",
@@ -33356,7 +33660,7 @@
     }
    ],
    "fp": 12,
-   "order": 265,
+   "order": 268,
    "type": "どく",
    "foodNameList": [
     "リラックスカカオ",

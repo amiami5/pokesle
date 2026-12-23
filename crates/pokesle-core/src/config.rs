@@ -475,7 +475,7 @@ pub struct TeamScoreWeights {
 
 impl Default for TeamScoreWeights {
     fn default() -> Self {
-        Self { energy: 1.0, cooking: 1.0, shard: 20.0, candy: 200.0 }
+        Self { energy: 1.0, cooking: 1.0, shard: 0.2, candy: 200.0 }
     }
 }
 

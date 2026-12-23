@@ -488,7 +488,7 @@ pub fn run_team_simulation_cached(
     }
 
     // 2. FB・現在エナジーのみ変更の厳密高速パス（順位不変が数学的に保証される条件のみ）
-    if (sort_by_energy || config.simulation.shard_weight == 0.0)
+    if (sort_by_energy || config.team_simulation.score_weights.shard == 0.0)
         && let Some(entry) = cache.entries.iter().find(|e| {
             e.pre_fb_config_hash == pre_fb_hash
                 && e.fixed_hashes == sorted_fixed_hashes
@@ -745,9 +745,9 @@ mod tests {
         let full3 = run_team_simulation(&config, &box_list, None, &req, &|_| {}).unwrap();
         assert_same_top(&o3.result, &full3);
 
-        // 4. フィールドボーナス変更（shard_weight=0 で厳密ScoreOnlyRescore）
+        // 4. フィールドボーナス変更（score_weights.shard=0 で厳密ScoreOnlyRescore）
         let mut fb_cfg = config.clone();
-        fb_cfg.simulation.shard_weight = 0.0;
+        fb_cfg.team_simulation.score_weights.shard = 0.0;
         let _ = run_team_simulation_cached(&fb_cfg, &box_list, None, &req, &mut cache, &|_| {}).unwrap();
         fb_cfg.simulation.field_setting_mut().bonus = 60.0;
         let o4 = run_team_simulation_cached(&fb_cfg, &box_list, None, &req, &mut cache, &|_| {}).unwrap();

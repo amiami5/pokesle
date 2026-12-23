@@ -55,10 +55,18 @@ pub fn migrate_saved(saved: &mut Value) {
     }
 
     // チーム探索精度(旧: highest -> high)
-    if let Some(ts) = root.get_mut("teamSimulation").and_then(|v| v.as_object_mut())
-        && ts.get("searchPrecision").and_then(|v| v.as_str()) == Some("highest")
-    {
-        ts.insert("searchPrecision".into(), json!("high"));
+    if let Some(ts) = root.get_mut("teamSimulation").and_then(|v| v.as_object_mut()) {
+        if let Some(weights) = ts.get_mut("scoreWeights").and_then(|v| v.as_object_mut()) {
+            // 旧単価の0や1も新しい割合とは区別して移行する。
+            if saved_version < 20261222.0 {
+                weights.insert("shard".into(), json!(0.2));
+            } else if let Some(shard) = weights.get("shard").and_then(|v| v.as_f64()).filter(|v| v.is_finite()) {
+                weights.insert("shard".into(), json!(shard.clamp(0.0, 1.0)));
+            }
+        }
+        if ts.get("searchPrecision").and_then(|v| v.as_str()) == Some("highest") {
+            ts.insert("searchPrecision".into(), json!("high"));
+        }
     }
 
     // ボックス整理のミント計算(旧: useMint の真偽値)

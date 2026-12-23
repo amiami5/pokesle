@@ -7,7 +7,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::box_sim::{BoxResult, BoxSimulator};
-use crate::config::Config;
+use crate::config::{Config, TeamScoreWeights};
 use crate::cooking::{self, ChanceWeekEffect, EvaluatedCooking};
 use crate::data::{berry_energy_at, master, SkillKind, Specialty, SubSkillKind};
 use crate::evaluate_table::EvaluateTable;
@@ -88,12 +88,28 @@ pub struct TeamResult {
     pub skill_energy: f64,
     pub energy_shard: f64,
     pub research_exp: f64,
+    #[serde(default)]
+    pub shard_bonus: f64,
+    #[serde(default)]
+    pub research_exp_bonus: f64,
     pub bonus_shard: f64,
     pub skill_shard: f64,
     pub skill_candy: f64,
     pub today_shard: f64,
     pub today_research_exp: f64,
     pub score: f64,
+    #[serde(default)]
+    pub energy_score: f64,
+    #[serde(default)]
+    pub candy_score: f64,
+    #[serde(default)]
+    pub total_shards: f64,
+    #[serde(default)]
+    pub shard_to_energy: f64,
+    #[serde(default)]
+    pub candy_weight: f64,
+    #[serde(default)]
+    pub shard_weight: f64,
     pub shard_bonus_count: f64,
     pub research_exp_bonus_count: f64,
     pub pokemon_list: Vec<TeamMember>,
@@ -169,6 +185,7 @@ pub(crate) struct TeamEvalEnv<'a> {
     is_sunday_list: Vec<bool>,
     initial_change: f64,
     initial_pot_up: f64,
+    #[allow(dead_code)]
     pub(crate) has_initial_buff: bool,
     food_energy_map: Vec<Option<f64>>,
     event_food_idx: Option<usize>,
@@ -725,20 +742,45 @@ impl<'a> TeamEvalEnv<'a> {
             research_exp = if rrm { base_energy_shard * 0.5 } else { 0.0 };
             today_research_exp = research_exp;
         }
-        let bonus_shard = today_shard * shard_bonus_count * 0.06 + today_research_exp * research_count * 0.09;
+        let shard_bonus = today_shard * shard_bonus_count * 0.06;
+        let research_exp_bonus = today_research_exp * research_count * 0.09;
+        let bonus_shard = shard_bonus + research_exp_bonus;
         let w = ts.score_weights;
-        let cooking_score = (total_cooking_energy + remain_food_energy) * w.cooking;
-        let score = ((non_cooking_energy * w.energy + cooking_score) * (100.0 + field_bonus)) / 100.0
-            + (bonus_shard + skill_shard) * w.shard
-            + skill_candy * w.candy;
+        let rate = team_shard_rate(ts.day, research_shard_per_energy, research_shard_rate, rrm);
+        let breakdown = calculate_team_score(
+            w,
+            non_cooking_energy,
+            total_cooking_energy,
+            field_bonus,
+            energy_shard + research_exp + bonus_shard + skill_shard,
+            skill_candy,
+            rate,
+            remain_food_energy,
+        );
+        let score = breakdown.score;
 
+        let mut energy = energy;
+        let mut raw_energy = raw_energy;
+        let mut energy_shard = energy_shard;
+        let mut research_exp = research_exp;
+        let mut today_shard = today_shard;
+        let mut today_research_exp = today_research_exp;
+        let mut shard_bonus = shard_bonus;
+        let mut research_exp_bonus = research_exp_bonus;
+        let mut bonus_shard = bonus_shard;
+        let mut breakdown = breakdown;
+        let mut score = score;
+        let mut remain_food_energy = remain_food_energy;
+
+        let can_refine_cooking = sim.cooking_weight > 0.0
+            && ts.search_mode == "auto"
+            && ts.refine_cooking
+            && selected_meals.len() > 1
+            && saved_chance.is_some();
         let rank_value = if self.sort_by_energy { energy } else { score };
-        if border_score >= rank_value {
+        if !can_refine_cooking && border_score >= rank_value {
             return Ok(None);
         }
-
-        let (mut energy, mut raw_energy, mut energy_shard, mut research_exp, mut today_shard, mut today_research_exp, mut bonus_shard, mut score, mut remain_food_energy) =
-            (energy, raw_energy, energy_shard, research_exp, today_shard, today_research_exp, bonus_shard, score, remain_food_energy);
 
         if sim.cooking_weight > 0.0
             && ts.search_mode == "auto"
@@ -824,13 +866,27 @@ impl<'a> TeamEvalEnv<'a> {
                         research_exp = if rrm { base_e * 0.5 } else { 0.0 };
                         today_research_exp = research_exp;
                     }
-                    bonus_shard = today_shard * shard_bonus_count * 0.06 + today_research_exp * research_count * 0.09;
-                    let cooking_score = (total_cooking_energy + remain_food_energy) * w.cooking;
-                    score = ((non_cooking_energy * w.energy + cooking_score) * (100.0 + field_bonus)) / 100.0
-                        + (bonus_shard + skill_shard) * w.shard
-                        + skill_candy * w.candy;
+                    shard_bonus = today_shard * shard_bonus_count * 0.06;
+                    research_exp_bonus = today_research_exp * research_count * 0.09;
+                    bonus_shard = shard_bonus + research_exp_bonus;
+                    breakdown = calculate_team_score(
+                        w,
+                        non_cooking_energy,
+                        total_cooking_energy,
+                        field_bonus,
+                        energy_shard + research_exp + bonus_shard + skill_shard,
+                        skill_candy,
+                        rate,
+                        remain_food_energy,
+                    );
+                    score = breakdown.score;
                 }
             }
+        }
+
+        let rank_value = if self.sort_by_energy { energy } else { score };
+        if border_score >= rank_value {
+            return Ok(None);
         }
 
         let mut list: Vec<TeamMember> = members
@@ -871,12 +927,20 @@ impl<'a> TeamEvalEnv<'a> {
             skill_energy,
             energy_shard,
             research_exp,
+            shard_bonus,
+            research_exp_bonus,
             bonus_shard,
             skill_shard,
             skill_candy,
             today_shard,
             today_research_exp,
             score,
+            energy_score: breakdown.energy_score,
+            candy_score: breakdown.candy_score,
+            total_shards: breakdown.total_shards,
+            shard_to_energy: breakdown.shard_to_energy,
+            candy_weight: w.candy,
+            shard_weight: w.shard,
             shard_bonus_count,
             research_exp_bonus_count: research_count,
             pokemon_list: list,
@@ -895,6 +959,42 @@ impl<'a> TeamEvalEnv<'a> {
             cooking_list: self.cooking_results.clone(),
         }))
     }
+}
+
+fn day_multiplier(day: Option<f64>) -> f64 {
+    day.map_or(4.0, |d| 7.0 - d)
+}
+
+/// 全候補共通の換算率。編成で変わるサブスキルとスキルは分母に含めない。
+pub fn team_shard_rate(day: Option<f64>, shard_per_energy: f64, event_rate: f64, rank_max: bool) -> f64 {
+    day_multiplier(day) * shard_per_energy * (event_rate + if rank_max { 0.5 } else { 0.0 })
+}
+
+struct TeamScoreBreakdown {
+    score: f64,
+    energy_score: f64,
+    candy_score: f64,
+    total_shards: f64,
+    shard_to_energy: f64,
+}
+
+fn calculate_team_score(
+    weights: TeamScoreWeights,
+    non_cooking_energy: f64,
+    cooking_energy: f64,
+    field_bonus: f64,
+    total_shards: f64,
+    skill_candy: f64,
+    rate: f64,
+    remain_food_energy: f64,
+) -> TeamScoreBreakdown {
+    let cooking_score = (cooking_energy + remain_food_energy) * weights.cooking;
+    let candy_score = skill_candy * weights.candy;
+    let energy_score = ((non_cooking_energy * weights.energy + cooking_score) * (100.0 + field_bonus)) / 100.0 + candy_score;
+    // リサーチ報酬がゼロでも、スキルで得たかけらは比較できるようにする。
+    let shard_to_energy = if rate > 0.0 { 1.0 / rate } else { 1.0 };
+    let score = energy_score * (1.0 - weights.shard) + total_shards * shard_to_energy * weights.shard;
+    TeamScoreBreakdown { score, energy_score, candy_score, total_shards, shard_to_energy }
 }
 
 /// 本家 `models/simulation/team-meals.ts` の `alternativeMeals`
@@ -961,19 +1061,12 @@ pub fn simulate_team(input: &TeamInput, progress: &(dyn Fn(usize) + Sync)) -> Re
     let mut count = 0usize;
 
     for fixed in &fixed_combination_list {
-        let fixed_about: f64 = fixed.iter().fold(0.0, |a, &i| a + env.pool[i].score);
+        let _fixed_about: f64 = fixed.iter().fold(0.0, |a, &i| a + env.pool[i].score);
         let mut members: Vec<usize> = Vec::with_capacity(5);
         let mut err: Option<String> = None;
 
-        for_each_combination(input.pickup, input.target_num, &input.top_list, &target_scores, |combination, about| {
+        for_each_combination(input.pickup, input.target_num, &input.top_list, &target_scores, |combination, _about| {
             if err.is_some() {
-                return;
-            }
-            if !sort_by_energy && !env.has_initial_buff && (about + fixed_about) * env.day_length < border_score {
-                count += 1;
-                if count.is_multiple_of(1000) {
-                    progress(1000);
-                }
                 return;
             }
             members.clear();
@@ -1638,7 +1731,8 @@ pub(crate) fn search_teams_bnb(
         .filter(|(_, tops)| !tops.is_empty())
         .map(|(_, top_groups)| -> Result<Vec<(TeamKey, TeamResult)>, String> {
             let mut env = TeamEvalEnv::new(config, pool.clone(), box_list);
-            let use_score_bound = !sort_by_energy && !env.has_initial_buff;
+            // 個体の概算スコア合計は実際の編成スコアの上限ではないため打ち切らない(本家仕様)。
+            let use_score_bound = false;
             let day_length = env.day_length;
             let mut local_best: Vec<(TeamKey, TeamResult)> = Vec::new();
             let mut local_border = atomic_bits_to_f64(global_border.load(Ordering::Relaxed));
