@@ -1011,7 +1011,64 @@ pub struct EvaluateResult {
     pub best: BTreeMap<EvalLv, EvaluateEntry>,
 }
 
+/// 厳選度の平均または相乗平均(本家 `models/pokemon-box/evaluation-average.ts` の `averageScore`)
+pub fn average_score(scores: &[f64], geometric: bool) -> f64 {
+    if geometric {
+        scores.iter().fold(1.0, |p, &s| p * s).powf(1.0 / scores.len() as f64)
+    } else {
+        scores.iter().sum::<f64>() / scores.len() as f64
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvalAverageEntry {
+    pub score: f64,
+    pub pure_mint_score: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EvaluationAverage {
+    pub by_name: Vec<(String, EvalAverageEntry)>,
+    pub best: Option<(String, f64)>,
+}
+
 impl EvaluateResult {
+    /// 進化先をレベルごとに切り替えず、同じ進化先の厳選度を集計してから比較する(本家 `evaluationAverage`)
+    pub fn evaluation_average(&self, levels: &[u32], metric: &str, geometric: bool) -> EvaluationAverage {
+        let mut summary = EvaluationAverage::default();
+        let Some(max_entries) = self.by_lv.get(&EvalLv::Max) else { return summary };
+        for (name, _) in max_entries {
+            if name == "best" {
+                continue;
+            }
+            let mut scores = Vec::new();
+            let mut mint_scores = Vec::new();
+            for &lv in levels {
+                let Some(item) = self.get(EvalLv::Lv(lv), name).and_then(|e| e.get(metric)) else { continue };
+                if !item.score.is_finite() {
+                    continue;
+                }
+                scores.push(item.score);
+                if let Some(pm) = item.pure_mint.as_deref()
+                    && pm.score.is_finite()
+                {
+                    mint_scores.push(pm.score);
+                }
+            }
+            if scores.is_empty() {
+                continue;
+            }
+            let score = average_score(&scores, geometric);
+            let pure_mint_score = (mint_scores.len() == scores.len()).then(|| average_score(&mint_scores, geometric));
+            let compare_score = pure_mint_score.unwrap_or(score);
+            summary.by_name.push((name.clone(), EvalAverageEntry { score, pure_mint_score }));
+            if summary.best.as_ref().is_none_or(|(_, b)| compare_score > *b) {
+                summary.best = Some((name.clone(), compare_score));
+            }
+        }
+        summary
+    }
+
     pub fn has_lv(&self, lv: EvalLv) -> bool {
         self.by_lv.contains_key(&lv)
     }

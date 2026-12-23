@@ -385,6 +385,22 @@ fn auto_fit_column_width(
                     })
                     .fold(0.0_f32, f32::max)
             }
+            Col::EvalAvg(k, geometric) => {
+                let key = EVAL_KINDS[k].0;
+                let levels = config.select_evaluate.enabled_levels();
+                eval_avg_rows(result, k, &levels, geometric, setting.select_detail)
+                    .into_iter()
+                    .map(|(after, v, _, diff)| {
+                        let name_w = if after.is_empty() { 0.0 } else { text_w(&after, 11.0) + 4.0 };
+                        let val_w = text_w(&v.map_or_else(|| "-".to_string(), |x| eval_text(x, key, false)), body_size);
+                        let diff_w = diff.map_or(0.0, |d| {
+                            let sign = if d >= 0.0 { "+" } else { "" };
+                            text_w(&format!("({sign}{})", eval_text(d, key, false)), 10.0) + 3.0
+                        });
+                        name_w + val_w + diff_w
+                    })
+                    .fold(0.0_f32, f32::max)
+            }
             Col::Candy(0..=2) => 56.0,
             Col::Candy(n) => {
                 let require = calc_require_info(p, result.and_then(|r| r.pokemon.nature).map(|idx| &m.natures[idx]), &config.candy);
@@ -606,6 +622,8 @@ enum Col {
     Score,
     /// 厳選(EVAL_KINDS の位置, レベル, 元値なら true)
     Eval(usize, EvalLv, bool),
+    /// 厳選の平均/相乗平均(EVAL_KINDS の位置, 相乗平均なら true)
+    EvalAvg(usize, bool),
     Candy(usize),
     Base(usize),
     SleepTime,
@@ -639,6 +657,8 @@ impl Col {
         };
         for &k in kinds {
             list.push(Col::Eval(k, EvalLv::Max, false));
+            list.push(Col::EvalAvg(k, false));
+            list.push(Col::EvalAvg(k, true));
             for &lv in levels {
                 list.push(Col::Eval(k, EvalLv::Lv(lv), false));
                 if setting.select_energy {
@@ -667,7 +687,7 @@ impl Col {
     /// 最初のクリックで降順にする列か(番号・Lv・文字列以外の数値列)
     fn sort_descending_first(self) -> bool {
         match self {
-            Col::Score | Col::Eval(..) | Col::SleepTime | Col::FoodNum(_) | Col::Detail(_) => true,
+            Col::Score | Col::Eval(..) | Col::EvalAvg(..) | Col::SleepTime | Col::FoodNum(_) | Col::Detail(_) => true,
             Col::Candy(n) => n != 1, // 目標Lv(training) 以外は数値列として降順優先
             Col::Op
             | Col::SeedNo
@@ -708,6 +728,9 @@ impl Col {
                 };
                 format!("{}_{}_{lv}", EVAL_KINDS[k].0, if value { "value" } else { "percentile" })
             }
+            Col::EvalAvg(k, geometric) => {
+                format!("{}_percentile_{}", EVAL_KINDS[k].0, if geometric { "geometricMean" } else { "average" })
+            }
             Col::Candy(n) => CANDY_COLUMNS[n].0.into(),
             Col::Base(n) => BASE_COLUMNS[n].0.into(),
             Col::SleepTime => "sleepTime".into(),
@@ -743,6 +766,9 @@ impl Col {
                     format!("{name}厳選\n({lv})")
                 }
             }
+            Col::EvalAvg(k, geometric) => {
+                format!("{}厳選\n({})", EVAL_KINDS[k].1, if geometric { "相乗平均" } else { "平均" })
+            }
             Col::Candy(n) => CANDY_COLUMNS[n].1.into(),
             Col::Base(n) => BASE_COLUMNS[n].1.into(),
             Col::SleepTime => "睡眠時間".into(),
@@ -773,7 +799,7 @@ impl Col {
             ),
             Col::Nature => (80.0, 24.0),
             Col::Score => (90.0, 24.0),
-            Col::Eval(..) => (if setting.select_detail { 180.0 } else { 90.0 }, 40.0),
+            Col::Eval(..) | Col::EvalAvg(..) => (if setting.select_detail { 180.0 } else { 90.0 }, 40.0),
             Col::Candy(_) => (64.0, 32.0),
             Col::Base(1) => (130.0, 40.0),
             Col::Base(_) => (90.0, 32.0),
@@ -974,6 +1000,39 @@ fn eval_rows(result: Option<&BoxResult>, k: usize, lv: EvalLv, value: bool, deta
                     (v, v.zip(original).map(|(a, b)| a - b))
                 }
                 None => (original, None),
+            };
+            let is_best = multi && best.as_deref() == Some(a.as_str());
+            (a, v, is_best, diff)
+        })
+        .collect()
+}
+
+/// 厳選の平均/相乗平均の進化先一覧(本家 evaluate-result.vue の average 表示)
+fn eval_avg_rows(result: Option<&BoxResult>, k: usize, levels: &[u32], geometric: bool, detail: bool) -> Vec<(String, Option<f64>, bool, Option<f64>)> {
+    let m = master();
+    let key = EVAL_KINDS[k].0;
+    let Some(r) = result else { return Vec::new() };
+    let Some(e) = r.evaluate_result.as_ref() else { return Vec::new() };
+    let avg = e.evaluation_average(levels, key, geometric);
+    let best = avg.best.as_ref().map(|(n, _)| n.clone());
+    let after: Vec<String> = if detail {
+        if avg.by_name.is_empty() {
+            m.pokemon[r.pokemon.base].after_list.clone()
+        } else {
+            avg.by_name.iter().map(|(n, _)| n.clone()).collect()
+        }
+    } else {
+        best.clone().into_iter().collect()
+    };
+    let multi = after.len() > 1;
+    after
+        .into_iter()
+        .map(|a| {
+            let entry = avg.by_name.iter().find(|(n, _)| n == &a).map(|(_, x)| x);
+            let original = entry.map(|x| x.score).filter(|x| !x.is_nan());
+            let (v, diff) = match entry.and_then(|x| x.pure_mint_score) {
+                Some(pm) if !pm.is_nan() => (Some(pm), original.map(|o| pm - o)),
+                _ => (original, None),
             };
             let is_best = multi && best.as_deref() == Some(a.as_str());
             (a, v, is_best, diff)
@@ -1454,7 +1513,7 @@ impl BoxView {
         let mut widths = column_widths(ui.ctx());
         let order_salt: Vec<String> = columns.iter().map(|c| c.key()).collect();
         let tall_header = columns.iter().any(|c| c.tall_header(setting));
-        let has_eval = columns.iter().any(|c| matches!(c, Col::Eval(..)));
+        let has_eval = columns.iter().any(|c| matches!(c, Col::Eval(..) | Col::EvalAvg(..)));
         let has_hit = columns.contains(&Col::HitCheck);
         // 本家: 絞り込みが無く、並び順が「No」だけ(または並べ替え無し)のときだけ上下に動かせる
         let movable_dir: Option<i32> = (self.search.trim().is_empty()
@@ -1783,6 +1842,11 @@ impl BoxView {
                     {
                         return Some(TableEvent::Detail(i, after, lv));
                     }
+                }
+                Col::EvalAvg(k, geometric) => {
+                    let levels = config.select_evaluate.enabled_levels();
+                    let rows = eval_avg_rows(result, k, &levels, geometric, setting.select_detail);
+                    eval_rows_ui(ui, rows, EVAL_KINDS[k].0, false, false, setting.select_detail, pure_mint);
                 }
                 Col::Candy(0) => {
                     if let Some(b) = m.pokemon(&p.name) {
@@ -2455,6 +2519,13 @@ impl BoxView {
                 if let Some(n) = m.foods.iter().position(|f| f.name == key) {
                     return num(result.and_then(|r| r.pokemon.food_count.get(n).copied()));
                 }
+                if let Some((k, geometric)) = parse_eval_avg_key(key) {
+                    let levels = shared.config.select_evaluate.enabled_levels();
+                    let v = result
+                        .and_then(|r| r.evaluate_result.as_ref())
+                        .and_then(|e| e.evaluation_average(&levels, EVAL_KINDS[k].0, geometric).best.map(|(_, s)| s));
+                    return num(v);
+                }
                 if let Some((k, kind, lv)) = parse_eval_key(key) {
                     let v = result
                         .and_then(|r| r.evaluate_result.as_ref())
@@ -2587,6 +2658,20 @@ fn right(ui: &mut egui::Ui, text: String) {
 }
 
 /// "energy_percentile_60" → (EVAL_KINDS の位置, 元値か, レベル)
+fn parse_eval_avg_key(key: &str) -> Option<(usize, bool)> {
+    let mut it = key.split('_');
+    let k = EVAL_KINDS.iter().position(|(x, _)| Some(*x) == it.next())?;
+    if it.next()? != "percentile" {
+        return None;
+    }
+    let geometric = match it.next()? {
+        "average" => false,
+        "geometricMean" => true,
+        _ => return None,
+    };
+    Some((k, geometric))
+}
+
 fn parse_eval_key(key: &str) -> Option<(usize, bool, EvalLv)> {
     let mut it = key.split('_');
     let k = EVAL_KINDS.iter().position(|(x, _)| Some(*x) == it.next())?;
@@ -2721,11 +2806,22 @@ fn hit_check_cell(ui: &mut egui::Ui, p: &BoxPokemon, result: Option<&BoxResult>,
 /// 値のクリックで厳選詳細を開く(最大の列を除く)。クリックされた進化先を返す
 fn eval_cell(ui: &mut egui::Ui, result: Option<&BoxResult>, k: usize, lv: EvalLv, value: bool, detail: bool, pure_mint: bool) -> Option<String> {
     let rows = eval_rows(result, k, lv, value, detail);
-    let key = EVAL_KINDS[k].0;
+    eval_rows_ui(ui, rows, EVAL_KINDS[k].0, value, lv != EvalLv::Max, detail, pure_mint)
+}
+
+fn eval_rows_ui(
+    ui: &mut egui::Ui,
+    rows: Vec<(String, Option<f64>, bool, Option<f64>)>,
+    key: &str,
+    value: bool,
+    clickable: bool,
+    detail: bool,
+    pure_mint: bool,
+) -> Option<String> {
     let mut clicked = None;
     // 本家の .link(青字に下線)
     let mut value_label = |ui: &mut egui::Ui, text: egui::RichText, after: &str, has_value: bool| {
-        if lv == EvalLv::Max || !has_value {
+        if !clickable || !has_value {
             return ui.add(egui::Label::new(text));
         }
         let r = ui.add(egui::Label::new(text.color(style::pick(0x0044cc, 0x7fb0ff)).underline()).sense(egui::Sense::click()));

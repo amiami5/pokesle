@@ -192,6 +192,8 @@ fn opt_num(ui: &mut egui::Ui, id: impl Hash + std::fmt::Debug, value: &mut Optio
 fn lv_label(v: &Value) -> String {
     match v {
         Value::String(s) if s == "max" => "全レベル内最大値".into(),
+        Value::String(s) if s == "average" => "全レベルの平均".into(),
+        Value::String(s) if s == "geometricMean" => "全レベルの相乗平均".into(),
         Value::Number(n) => format!("Lv. {n}"),
         Value::String(s) => format!("Lv. {s}"),
         _ => String::new(),
@@ -779,14 +781,31 @@ impl CheckListView {
             Detail::Pokemon(i) => {
                 let Some(r) = c.pokemon.rows.get(i) else { return };
                 let name = &m.pokemon[r.pokemon].name;
-                let lv = config.summary.checklist.pokemon_condition.select_lv();
+                let mode = config.summary.checklist.pokemon_condition.select_lv_mode();
+                let score_of = |idx: usize, key: &str| -> Option<f64> {
+                    use pokesle_core::config::SelectLvMode;
+                    let er = self.result(idx).and_then(|x| x.evaluate_result.as_ref())?;
+                    match mode? {
+                        SelectLvMode::Lv(lv) => er.get(pokesle_core::evaluate_table::EvalLv::Lv(lv), name).and_then(|e| e.get(key)).map(|x| x.score),
+                        SelectLvMode::Max => er.get(pokesle_core::evaluate_table::EvalLv::Max, name).and_then(|e| e.get(key)).map(|x| x.score),
+                        m @ (SelectLvMode::Average | SelectLvMode::GeometricMean) => {
+                            if er.has_lv(pokesle_core::evaluate_table::EvalLv::Max) && er.get(pokesle_core::evaluate_table::EvalLv::Max, name).is_none() {
+                                return None;
+                            }
+                            let lv_list = config.select_evaluate.enabled_levels();
+                            let scores: Vec<f64> = lv_list
+                                .iter()
+                                .filter_map(|&lv| er.get(pokesle_core::evaluate_table::EvalLv::Lv(lv), name).and_then(|e| e.get(key)).map(|x| x.score))
+                                .filter(|s| s.is_finite())
+                                .collect();
+                            (!scores.is_empty()).then(|| pokesle_core::evaluate_table::average_score(&scores, m == SelectLvMode::GeometricMean))
+                        }
+                    }
+                };
                 let lines = r
                     .list
                     .iter()
-                    .map(|&(idx, _)| {
-                        let e = lv.and_then(|lv| self.result(idx).and_then(|x| x.evaluate_result.as_ref()).and_then(|er| er.get(lv, name)));
-                        (Some(idx), percent(e.and_then(|e| e.energy.as_ref()).map(|x| x.score)), percent(e.and_then(|e| e.specialty.as_ref()).map(|x| x.score)))
-                    })
+                    .map(|&(idx, _)| (Some(idx), percent(score_of(idx, "energy")), percent(score_of(idx, "specialty"))))
                     .collect();
                 (name.clone(), ["総合厳選度", "とくい厳選度", "ポケモン"], lines)
             }
@@ -877,7 +896,11 @@ impl CheckListView {
             ui.label("基準レベル:");
             let pc = &mut config.summary.checklist.pokemon_condition;
             egui::ComboBox::from_id_salt("checklist_select_lv").selected_text(lv_label(&pc.select_lv)).show_ui(ui, |ui| {
-                for v in lv_list.iter().map(|&lv| Value::from(lv)).chain([Value::from("max")]) {
+                for v in lv_list
+                    .iter()
+                    .map(|&lv| Value::from(lv))
+                    .chain([Value::from("max"), Value::from("average"), Value::from("geometricMean")])
+                {
                     let label = lv_label(&v);
                     changed |= ui.selectable_value(&mut pc.select_lv, v, label).changed();
                 }

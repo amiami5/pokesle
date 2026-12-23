@@ -730,17 +730,37 @@ pub struct PokemonConditionConfig {
     pub extra: Map<String, Value>,
 }
 
+/// チェックリストのポケモン厳選基準レベル
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectLvMode {
+    Lv(u32),
+    Max,
+    Average,
+    GeometricMean,
+}
+
 impl PokemonConditionConfig {
-    /// 基準レベル。数値でも "max" でもなければ None(本家では該当なしになる)
-    pub fn select_lv(&self) -> Option<crate::evaluate_table::EvalLv> {
-        use crate::evaluate_table::EvalLv;
+    /// 基準レベル("max" / "average" / "geometricMean" / 正の整数)
+    pub fn select_lv_mode(&self) -> Option<SelectLvMode> {
         let n = match &self.select_lv {
-            Value::String(s) if s == "max" => return Some(EvalLv::Max),
+            Value::String(s) if s == "max" => return Some(SelectLvMode::Max),
+            Value::String(s) if s == "average" => return Some(SelectLvMode::Average),
+            Value::String(s) if s == "geometricMean" => return Some(SelectLvMode::GeometricMean),
             Value::String(s) => s.parse::<f64>().ok()?,
             Value::Number(n) => n.as_f64()?,
             _ => return None,
         };
-        (n >= 0.0 && n.fract() == 0.0).then_some(EvalLv::Lv(n as u32))
+        (n >= 0.0 && n.fract() == 0.0).then_some(SelectLvMode::Lv(n as u32))
+    }
+
+    /// 基準レベル。数値でも "max" でもなければ None(本家では該当なしになる)
+    pub fn select_lv(&self) -> Option<crate::evaluate_table::EvalLv> {
+        use crate::evaluate_table::EvalLv;
+        match self.select_lv_mode()? {
+            SelectLvMode::Lv(lv) => Some(EvalLv::Lv(lv)),
+            SelectLvMode::Max => Some(EvalLv::Max),
+            SelectLvMode::Average | SelectLvMode::GeometricMean => None,
+        }
     }
 }
 

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use crate::config::{ChecklistConfig, Config};
 use crate::data::master;
 use crate::evaluate_setting::matches_pokemon_target;
-use crate::evaluate_table::{EvalLv, EvaluateEntry, EvaluateResult, EvaluateTable};
+use crate::evaluate_table::{EvalLv, EvaluateResult, EvaluateTable};
 use crate::js;
 
 /// チェックリストの判定対象(本家 SimulatedPokemon のうち参照する部分)
@@ -284,7 +284,7 @@ impl CheckList {
             return CheckListResult::default();
         }
         let m = master();
-        let select_lv = self.config.pokemon_condition.select_lv();
+        let select_mode = self.config.pokemon_condition.select_lv_mode();
         let mut rows: Vec<PokemonCheckRow> = Vec::new();
 
         for &(p, ci) in &self.condition_pokemon {
@@ -294,21 +294,39 @@ impl CheckList {
             let food_list: Vec<&str> = flags.iter().filter(|(_, e)| *e).map(|(n, _)| *n).collect();
             let food_name = if food_list.len() == 6 { "全て".to_string() } else { food_list.join("/") };
 
-            let entry_of = |t: &CheckTarget<'a>| -> Option<&'a EvaluateEntry> { select_lv.and_then(|lv| t.evaluate_result.get(lv, &pokemon.name)) };
+            let score_of = |t: &CheckTarget<'a>, key: &str| -> Option<f64> {
+                use crate::config::SelectLvMode;
+                match select_mode? {
+                    SelectLvMode::Lv(lv) => t.evaluate_result.get(EvalLv::Lv(lv), &pokemon.name).and_then(|e| e.get(key)).map(|x| x.score),
+                    SelectLvMode::Max => t.evaluate_result.get(EvalLv::Max, &pokemon.name).and_then(|e| e.get(key)).map(|x| x.score),
+                    mode @ (SelectLvMode::Average | SelectLvMode::GeometricMean) => {
+                        // ミント後は別個体として判定するので、比較表示用の pure_mint は参照しない。
+                        if t.evaluate_result.has_lv(EvalLv::Max) && t.evaluate_result.get(EvalLv::Max, &pokemon.name).is_none() {
+                            return None;
+                        }
+                        let scores: Vec<f64> = self
+                            .lv_list
+                            .iter()
+                            .filter_map(|&lv| t.evaluate_result.get(EvalLv::Lv(lv), &pokemon.name).and_then(|e| e.get(key)).map(|x| x.score))
+                            .filter(|s| s.is_finite())
+                            .collect();
+                        (!scores.is_empty()).then(|| crate::evaluate_table::average_score(&scores, mode == SelectLvMode::GeometricMean))
+                    }
+                }
+            };
             let mut list: Vec<(usize, f64)> = Vec::new();
             for (i, t) in targets.iter().enumerate() {
-                let Some(entry) = entry_of(t) else { continue };
-                let (Some(energy), Some(specialty)) = (&entry.energy, &entry.specialty) else { continue };
                 if !(pokemon.kaihou && food_list.len() == 6) && !food_list.contains(&t.food_combination) {
                     continue;
                 }
+                let (Some(energy_score), Some(specialty_score)) = (score_of(t, "energy"), score_of(t, "specialty")) else { continue };
                 // 厳選度チェック
                 let mut score = f64::NEG_INFINITY;
                 if let Some(b) = item.energy_border {
-                    score = js::max(score, energy.score - b / 100.0);
+                    score = js::max(score, energy_score - b / 100.0);
                 }
                 if let Some(b) = item.specialty_border {
-                    score = js::max(score, specialty.score - b / 100.0);
+                    score = js::max(score, specialty_score - b / 100.0);
                 }
                 if score >= 0.0
                     && let Some(h) = hit_list.as_deref_mut()
@@ -325,7 +343,8 @@ impl CheckList {
                     && (food_check_list.is_some_and(|f| f.rows.iter().any(|r| in_checked(&r.checked_pokemon_list)))
                         || skill_check_list.is_some_and(|s| s.rows.iter().any(|r| in_checked(&r.checked_pokemon_list)))));
             let hit = list.first().map(|x| x.0);
-            let hit_entry = hit.and_then(|i| entry_of(&targets[i]));
+            let energy_score = hit.and_then(|i| score_of(&targets[i], "energy"));
+            let specialty_score = hit.and_then(|i| score_of(&targets[i], "specialty"));
 
             let target = [
                 item.energy_border.map(|b| format!("総合{b}%以上")),
@@ -345,8 +364,8 @@ impl CheckList {
                 mint_checked: false,
                 hit,
                 target,
-                energy_score: hit_entry.and_then(|e| e.energy.as_ref()).map(|x| x.score),
-                specialty_score: hit_entry.and_then(|e| e.specialty.as_ref()).map(|x| x.score),
+                energy_score,
+                specialty_score,
                 list,
             });
         }
@@ -623,9 +642,9 @@ pub fn field_check_list(config: &Config, table: Option<&EvaluateTable>, target_p
     let m = master();
     let cl = &config.summary.checklist;
     let lv_list = config.select_evaluate.enabled_levels();
-    let evaluate_lv = match cl.pokemon_condition.select_lv() {
-        Some(EvalLv::Max) => lv_list.last().copied(),
-        Some(EvalLv::Lv(lv)) => Some(lv),
+    let evaluate_lv = match cl.pokemon_condition.select_lv_mode() {
+        Some(crate::config::SelectLvMode::Max | crate::config::SelectLvMode::Average | crate::config::SelectLvMode::GeometricMean) => lv_list.last().copied(),
+        Some(crate::config::SelectLvMode::Lv(lv)) => Some(lv),
         None => None,
     };
 
