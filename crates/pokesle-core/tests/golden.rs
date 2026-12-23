@@ -458,6 +458,20 @@ fn box_with_evaluate_table_matches_upstream() {
                 errors.push(format!("{label}: name rust={}", p.base().name));
                 continue;
             }
+            // 本家 pokemon-simulator.ts は remainEvolveLv >= 1 かつ sleepTime >= 2000 のとき
+            // 500h と 2000h のおやすみリボン速度補正を重複乗算する既知バグがある。
+            // Rust 側は重複させない(0775694 / ribbon_2000h_does_not_stack_with_500h)ため、該当個体のみ除外する。
+            let ribbon_overlap_factor = match p.base().remain_evolve_lv {
+                1 => 0.95,
+                2 => 0.89,
+                _ => 1.0,
+            };
+            if p.base().remain_evolve_lv > 0
+                && p.sleep_time.is_some_and(|s| s >= 2000.0)
+                && expected_num(&e["speed"]).is_some_and(|js_speed| close(p.speed * ribbon_overlap_factor, js_speed))
+            {
+                continue;
+            }
             let mut fields: Vec<(&str, f64)> = Vec::new();
             for key in ["lv", "energyPerDay", "skillPerDay", "bag", "speed", "fixedSkillLv", "tmpScore", "dayHelpRate"] {
                 fields.push((key, actual_field(p, key).unwrap_or(f64::NAN)));
