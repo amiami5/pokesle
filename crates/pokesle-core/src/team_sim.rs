@@ -187,6 +187,7 @@ pub(crate) struct TeamEvalEnv<'a> {
     initial_pot_up: f64,
     #[allow(dead_code)]
     pub(crate) has_initial_buff: bool,
+    pub(crate) allow_refine_cooking: bool,
     food_energy_map: Vec<Option<f64>>,
     event_food_idx: Option<usize>,
     simulator: PokemonSimulator,
@@ -364,6 +365,7 @@ impl<'a> TeamEvalEnv<'a> {
             initial_change,
             initial_pot_up,
             has_initial_buff,
+            allow_refine_cooking: true,
             food_energy_map,
             event_food_idx,
             simulator,
@@ -772,17 +774,13 @@ impl<'a> TeamEvalEnv<'a> {
         let mut score = score;
         let mut remain_food_energy = remain_food_energy;
 
-        let can_refine_cooking = sim.cooking_weight > 0.0
-            && ts.search_mode == "auto"
-            && ts.refine_cooking
-            && selected_meals.len() > 1
-            && saved_chance.is_some();
         let rank_value = if self.sort_by_energy { energy } else { score };
-        if !can_refine_cooking && border_score >= rank_value {
+        if border_score >= rank_value {
             return Ok(None);
         }
 
-        if sim.cooking_weight > 0.0
+        if self.allow_refine_cooking
+            && sim.cooking_weight > 0.0
             && ts.search_mode == "auto"
             && ts.refine_cooking
             && selected_meals.len() > 1
@@ -1561,6 +1559,7 @@ fn run_initial_seeds(
 ) -> Result<Vec<(TeamKey, TeamResult)>, String> {
     let sort_by_energy = config.team_simulation.sort_by_energy;
     let mut env = TeamEvalEnv::new(config, pool.to_vec(), box_list);
+    env.allow_refine_cooking = false;
     let mut best: Vec<(TeamKey, TeamResult)> = Vec::new();
     let mut local_border = atomic_bits_to_f64(global_border.load(Ordering::Relaxed));
 
@@ -1684,7 +1683,12 @@ pub(crate) fn search_teams_bnb(
         return Ok(Vec::new());
     }
 
-    let global_border = AtomicU64::new(f64_to_atomic_bits(initial_border));
+    let should_refine = config.simulation.cooking_weight > 0.0
+        && config.team_simulation.search_mode == "auto"
+        && config.team_simulation.refine_cooking;
+    let search_keep_n = if should_refine { keep_n.max(128) } else { keep_n };
+    let loop_initial_border = if should_refine { -1.0 } else { initial_border };
+    let global_border = AtomicU64::new(f64_to_atomic_bits(loop_initial_border));
 
     // 初期解探索（差分モードでないとき、または外部シードがあるときに実行）
     let seed_results = if changed_target_flags.is_none() {
@@ -1694,7 +1698,7 @@ pub(crate) fn search_teams_bnb(
             &fixed_combinations,
             &plan,
             pickup,
-            keep_n,
+            search_keep_n,
             box_list,
             external_seed_members,
             &global_border,
@@ -1731,6 +1735,7 @@ pub(crate) fn search_teams_bnb(
         .filter(|(_, tops)| !tops.is_empty())
         .map(|(_, top_groups)| -> Result<Vec<(TeamKey, TeamResult)>, String> {
             let mut env = TeamEvalEnv::new(config, pool.clone(), box_list);
+            env.allow_refine_cooking = false;
             // 個体の概算スコア合計は実際の編成スコアの上限ではないため打ち切らない(本家仕様)。
             let use_score_bound = false;
             let day_length = env.day_length;
@@ -1752,8 +1757,8 @@ pub(crate) fn search_teams_bnb(
                     if changed_target_flags.is_none() {
                         if let Some(res) = env.evaluate_members(fixed_comb, local_border)? {
                             let key = TeamKey::from_members(fixed_comb);
-                            insert_top_k_dedup(&mut local_best, key, res, keep_n, sort_by_energy);
-                            if local_best.len() >= keep_n {
+                            insert_top_k_dedup(&mut local_best, key, res, search_keep_n, sort_by_energy);
+                            if local_best.len() >= search_keep_n {
                                 local_border = local_border.max(rank_of(&local_best[local_best.len() - 1].1, sort_by_energy));
                                 update_global_border(&global_border, local_border);
                             }
@@ -1945,7 +1950,7 @@ pub(crate) fn search_teams_bnb(
                         fixed_comb,
                         fixed_about,
                         pickup,
-                        keep_n,
+                        keep_n: search_keep_n,
                         sort_by_energy,
                         use_score_bound,
                         day_length,
@@ -2003,12 +2008,35 @@ pub(crate) fn search_teams_bnb(
 
     let mut merged: Vec<(TeamKey, TeamResult)> = Vec::new();
     for (k, r) in seed_results {
-        insert_top_k_dedup(&mut merged, k, r, keep_n, sort_by_energy);
+        insert_top_k_dedup(&mut merged, k, r, search_keep_n, sort_by_energy);
     }
     for worker_list in per_worker {
         for (k, r) in worker_list {
-            insert_top_k_dedup(&mut merged, k, r, keep_n, sort_by_energy);
+            insert_top_k_dedup(&mut merged, k, r, search_keep_n, sort_by_energy);
         }
+    }
+    if should_refine {
+        let mut env = TeamEvalEnv::new(config, pool, box_list);
+        env.allow_refine_cooking = true;
+        let mut refined: Vec<(TeamKey, TeamResult)> = Vec::with_capacity(merged.len());
+        for (key, _) in merged {
+            let mut members: Vec<usize> = key.ids[..key.len as usize].to_vec();
+            members.sort_by(|&a, &b| {
+                let fa = a >= target_offset;
+                let fb = b >= target_offset;
+                fa.cmp(&fb).then_with(|| {
+                    if fa {
+                        js::cmp_num(env.pool[b].score, env.pool[a].score).then_with(|| a.cmp(&b))
+                    } else {
+                        a.cmp(&b)
+                    }
+                })
+            });
+            if let Some(res) = env.evaluate_members(&members, -1.0)? {
+                insert_top_k_dedup(&mut refined, key, res, keep_n, sort_by_energy);
+            }
+        }
+        return Ok(refined.into_iter().map(|(_, r)| r).collect());
     }
     Ok(merged.into_iter().map(|(_, r)| r).collect())
 }
