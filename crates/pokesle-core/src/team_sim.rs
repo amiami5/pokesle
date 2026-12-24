@@ -1545,11 +1545,42 @@ impl GroupSearchPlan {
     }
 }
 
+/// 外部キャッシュのシードチームが現在の固定枠制約を満たすか検証し、
+/// `[fixed_comb..., target_members...]` の順に正規化して返す。
+fn normalize_external_seed(
+    seed: &[usize],
+    fixed_combinations: &[Vec<usize>],
+    target_offset: usize,
+    pickup: usize,
+) -> Option<(Vec<usize>, usize)> {
+    if seed.len() > 5 {
+        return None;
+    }
+    for fc in fixed_combinations {
+        if seed.len() != fc.len() + pickup {
+            continue;
+        }
+        if !fc.iter().all(|f| seed.contains(f)) {
+            continue;
+        }
+        let mut rest: Vec<usize> = seed.iter().copied().filter(|idx| !fc.contains(idx)).collect();
+        if rest.len() != pickup || rest.iter().any(|&idx| idx < target_offset) {
+            continue;
+        }
+        let mut normalized = Vec::with_capacity(seed.len());
+        normalized.extend_from_slice(fc);
+        normalized.append(&mut rest);
+        return Some((normalized, fc.len()));
+    }
+    None
+}
+
 /// 探索開始前の高速な初期解探索（局所探索 + キャッシュシード評価）で `global_border` を一気に引き上げる
 fn run_initial_seeds(
     config: &Config,
     pool: &[SimPokemon],
     fixed_combinations: &[Vec<usize>],
+    target_offset: usize,
     plan: &GroupSearchPlan,
     pickup: usize,
     keep_n: usize,
@@ -1584,11 +1615,10 @@ fn run_initial_seeds(
         Ok(None)
     };
 
-    // 1. 外部キャッシュから渡されたシードチームを優先評価
+    // 1. 外部キャッシュから渡されたシードチームを優先評価（現在の固定枠を満たすもののみ）
     for seed in external_seed_members {
-        if seed.len() <= 5 {
-            let fixed_len = fixed_combinations.first().map_or(0, Vec::len).min(seed.len());
-            let _ = eval_and_record(&mut env, seed, fixed_len, &mut best, &mut local_border)?;
+        if let Some((normalized, fixed_len)) = normalize_external_seed(seed, fixed_combinations, target_offset, pickup) {
+            let _ = eval_and_record(&mut env, &normalized, fixed_len, &mut best, &mut local_border)?;
         }
     }
 
@@ -1696,6 +1726,7 @@ pub(crate) fn search_teams_bnb(
             config,
             &pool,
             &fixed_combinations,
+            target_offset,
             &plan,
             pickup,
             search_keep_n,

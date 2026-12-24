@@ -613,13 +613,13 @@ pub fn run_team_simulation_cached(
         }
     }
 
-    // 4. 条件変更時：コア条件が近いエントリから初期シードチームを抽出して分枝限定を加速
+    // 4. 条件変更時：固定枠が一致しコア条件が近いエントリから初期シードチームを抽出して分枝限定を加速
     let mut seed_members: Vec<Vec<usize>> = Vec::new();
     if let Some(entry) = cache
         .entries
         .iter()
         .find(|e| e.core_config_hash == core_hash && e.fixed_hashes == sorted_fixed_hashes)
-        .or_else(|| cache.entries.first())
+        .or_else(|| cache.entries.iter().find(|e| e.fixed_hashes == sorted_fixed_hashes))
     {
         for rec in &entry.top_teams {
             if let Some(members) = resolve_record_members(rec, &hash_to_pool) {
@@ -754,5 +754,52 @@ mod tests {
         assert_eq!(o4.hit, CacheHitKind::ScoreOnlyRescore);
         let full4 = run_team_simulation(&fb_cfg, &box_list, None, &req, &|_| {}).unwrap();
         assert_same_top(&o4.result, &full4);
+    }
+
+    #[test]
+    fn fixing_a_non_top_pokemon_never_reuses_unfixed_seed_teams() {
+        let mut config = Config::default_config();
+        config.team_simulation.max_rank_berry = 4.0;
+        config.team_simulation.max_rank_food = 4.0;
+        config.team_simulation.max_rank_all = 4.0;
+        config.team_simulation.max_rank_not_support = 4.0;
+        config.team_simulation.result_num = 5.0;
+        let req = base_req();
+        let mut box_list = sample_box();
+        let mut cache = TeamSimCache::default();
+
+        // 1. 未固定で実行してキャッシュに保存
+        let unfixed = run_team_simulation_cached(&config, &box_list, None, &req, &mut cache, &|_| {}).unwrap();
+        let top_indices: HashSet<usize> = unfixed
+            .result
+            .team_list
+            .iter()
+            .flat_map(|t| {
+                t.pokemon_list.iter().filter_map(|m| match m {
+                    TeamMember::Pokemon { pokemon, .. } => pokemon.box_index(),
+                    _ => None,
+                })
+            })
+            .collect();
+
+        // 2. 上位チームに含まれていない個体を固定して再実行
+        let fix_idx = (0..box_list.len())
+            .find(|i| !top_indices.contains(i) && box_list[*i].fix.is_none())
+            .expect("上位チーム外の個体が見つかること");
+        box_list[fix_idx].fix = Some(1.0);
+
+        let fixed_out = run_team_simulation_cached(&config, &box_list, None, &req, &mut cache, &|_| {}).unwrap();
+        assert_eq!(fixed_out.hit, CacheHitKind::Miss);
+        assert!(!fixed_out.result.team_list.is_empty());
+        for team in &fixed_out.result.team_list {
+            let has_fixed = team.pokemon_list.iter().any(|m| match m {
+                TeamMember::Pokemon { pokemon, .. } => pokemon.box_index() == Some(fix_idx),
+                _ => false,
+            });
+            assert!(has_fixed, "固定した個体(index={fix_idx})がチームに含まれていません");
+        }
+
+        let full_fixed = run_team_simulation(&config, &box_list, None, &req, &|_| {}).unwrap();
+        assert_same_top(&fixed_out.result, &full_fixed);
     }
 }
